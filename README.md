@@ -1,5 +1,171 @@
 # iON devices on Venus OS
 
-A driver for Victron's Venus OS that puts the iON Smart Relay and the HANblue meter reader on a GX device's D-Bus, so that the Venus OS GUI and the VRM portal show them: the HANblue as the grid meter, and the relay's channels as AC loads. It runs on the GX device, reads the devices over the local network with the [ion-lan](https://github.com/ionelectricity/ion-lan) Python package, and publishes their readings with Victron's [velib_python](https://github.com/victronenergy/velib_python). It needs neither Node-RED nor MQTT.
+A driver for Victron's Venus OS that shows the iON Smart Relay and the HANblue meter reader on a GX device, such as a Cerbo GX. It runs on the GX device and reads the devices over the local network with the [ion-lan](https://github.com/ionelectricity/ion-lan) Python package. It publishes their readings on the GX device's D-Bus with Victron's [velib_python](https://github.com/victronenergy/velib_python), as Victron's own drivers do. The Venus OS screens and the VRM portal then show the HANblue as a grid meter and the relay's channels as AC loads.
 
-<!-- TODO(sampaio96): the full README comes with the driver. -->
+It needs neither Node-RED nor MQTT. It is read only, so Venus OS can't switch the relay.
+
+## What Venus OS shows
+
+- **A HANblue** is a grid meter, `com.victronenergy.grid.ion_hanblue_N`. It shows the power, the power factor, the frequency, and the voltage, current and power of each phase the meter reports. Energy bought and sold appears in kWh, from the meter's own counters.
+- **A relay with four single-phase channels** is one AC load for each channel you publish, `com.victronenergy.acload.ion_relay_N_C`, on the phase you set for that channel. Each one shows its power, voltage, current, power factor and energy.
+- **A three-phase relay** is one AC load on L1, L2 and L3, `com.victronenergy.acload.ion_relay_N`.
+
+N is the number in the device's section of the configuration, and C is the channel. Each service also has the paths every Venus OS device has: the product name, the name you gave the device, its serial number (the HANblue's device ID), the relay's firmware version, the device instance, and whether the device answers. Venus OS shows "---" for a value the device doesn't report. It also shows "---" for every value while the device doesn't answer, so it never passes off an old reading as a new one.
+
+### The grid meter and ESS
+
+Venus OS uses one grid meter: the one with the lowest device instance. The driver asks for instances from 50 up, above the ones Victron's own energy meters get. So where a Victron energy meter already measures the grid, Venus OS keeps using it, and the HANblue shows as a second grid meter with the utility meter's own counters.
+
+Where the HANblue is the only grid meter, Venus OS uses it for its overview and for VRM, and ESS steers the inverter by its power. The HANblue reads the utility meter every 15 seconds by default, and at most every 10. ESS would then see a change in consumption up to that long after it happens. Where ESS has to follow consumption closely, keep a Victron energy meter as the grid meter.
+
+## Requirements
+
+- A GX device whose Venus OS has Python 3.12, which Venus OS releases built on Yocto 5.0 (scarthgap) have. On the GX device, `python3 --version` tells you. dbus-python and PyGObject, which the driver also needs, come with every Venus OS.
+- Root access to the GX device over SSH. Victron's page [Venus OS: Root Access](https://www.victronenergy.com/live/ccgx:root_access) explains how to turn it on.
+- Relays and HANblues on the GX device's network, at fixed IP addresses. Names that end in `.local` don't resolve on every network.
+- A computer with Python 3.12 and git, to build the files that go on the GX device.
+
+## Install
+
+1. On the computer, build the archive. Neither ion-lan nor this driver is on PyPI yet, so both come from their repositories:
+
+   ```bash
+   git clone https://github.com/ionelectricity/ion-lan
+   git clone https://github.com/ionelectricity/ion-venus-os
+   cd ion-venus-os
+   python3.12 -m venv .venv
+   .venv/bin/python release.py --ion-lan ../ion-lan/python
+   ```
+
+   pip chooses the libraries for the Python that runs `release.py`, so it has to be Python 3.12, like the GX device's. The archive is `dist/ion-venus-os-0.1.0.tar.gz`. It holds the driver, velib_python, ion-lan and the libraries ion-lan uses, all in pure Python.
+
+2. Copy the archive to the GX device and unpack it in `/data`, which keeps its files through firmware updates. Use your GX device's address instead of 192.168.1.10:
+
+   ```bash
+   scp dist/ion-venus-os-0.1.0.tar.gz root@192.168.1.10:/data/
+   ssh root@192.168.1.10
+   cd /data && tar -xzf ion-venus-os-0.1.0.tar.gz && rm ion-venus-os-0.1.0.tar.gz
+   ```
+
+3. On the GX device, write the configuration, starting from the example, which describes every option:
+
+   ```bash
+   cp /data/ion-venus-os/config.example.ini /data/ion-venus-os/config.ini
+   vi /data/ion-venus-os/config.ini
+   ```
+
+4. Install the driver:
+
+   ```bash
+   /data/ion-venus-os/install.sh
+   ```
+
+   The script checks the configuration and makes it readable only by root, since it can hold the relays' passcodes. It then links the driver into `/service`, where Venus OS's daemontools starts it within a few seconds and restarts it if it stops. It also adds a line to `/data/rc.local` that links it again at every boot, since Venus OS rebuilds `/service` then. Running it again changes nothing.
+
+To update the driver, unpack a newer archive in `/data` the same way: it keeps your `config.ini`. Then restart the driver with `svc -t /service/ion-venus-os`. Restart it the same way after you change the configuration.
+
+## Configure
+
+The configuration is `/data/ion-venus-os/config.ini`, with a section for each device:
+
+```ini
+[relay 1]
+name = Workshop
+address = 192.168.1.50
+position = input
+phases = L1 L2 L3 L1
+
+[hanblue 1]
+name = Main meter
+address = 192.168.1.60
+```
+
+The number in `[relay N]` and `[hanblue N]`, from 1 to 65535, is part of the device's service name on D-Bus. Keep each device's number when you add or remove others, and don't give a removed device's number to another one.
+
+A `[relay N]` section takes these options:
+
+| Option | Meaning |
+| --- | --- |
+| `address` | The relay's IP address. |
+| `position` | Where the relay's loads are: `input` when they are on the AC input side of the Victron inverter or charger, `output` when they are on its AC output. The driver can't tell, so this option has no default. |
+| `name` | The name Venus OS shows, such as "Workshop, channel 2" for a channel. Without it, "iON Smart Relay N". |
+| `phases` | For a relay with four single-phase channels: the phase of each channel, L1, L2 or L3, such as `L1 L2 L3 L1`. All four are on L1 by default. |
+| `channels` | For such a relay: the channels to show, such as `1 2`. All four by default. |
+| `port` | The port, when the relay doesn't use the usual one. |
+| `https` | `auto`, the default, uses HTTPS, or plain HTTP when nothing answers on the HTTPS port. `on` uses HTTPS only, and `off` plain HTTP only. A certificate the driver can't trust is an error, never a reason to try plain HTTP. |
+| `passcode` | The relay's passcode, if it has one. |
+| `ca_cert` | A file with the certificate authority that signed the relay's HTTPS certificate. |
+| `verify` | `no` skips the check of the relay's HTTPS certificate, so that anyone on the network could pose as the relay. Use it only to try things out. The default is `yes`. |
+| `client_cert` and `client_key` | A client certificate and its key, for a relay that only accepts clients with a certificate. |
+
+<!-- TODO(sampaio96): say where installers get the CA file and client certificates. -->
+
+A `[hanblue N]` section takes `address`, `name` and `port`, which work the same way; without a name, Venus OS shows "iON HANblue". An optional `[driver]` section sets how often the driver reads the devices:
+
+| Option | Meaning |
+| --- | --- |
+| `relay_interval` | Seconds between readings of each relay: 5 by default, and at least 3, how often the relay refreshes its measurements. |
+| `hanblue_interval` | Seconds between readings of each HANblue: 15 by default, and at least 10, since the HANblue reads the meter at most that often. |
+
+A mistake in the file, such as an unknown option, stops the driver with a message in its log that names the section and the option. The driver then tries again a minute later. To check the file yourself:
+
+```bash
+PYTHONPATH=/data/ion-venus-os python3 -m ion_venus_os --check /data/ion-venus-os/config.ini
+```
+
+## Device instances
+
+Venus OS and VRM tell devices of one kind apart by their device instance. The driver asks Venus OS's settings for one for each of its services, from 50 up. The instance is kept for the relay's serial number, or for the HANblue's device ID, so a device keeps its instance when its address changes. If you change an instance in the Venus OS settings, restart the driver for it to take effect: `svc -t /service/ion-venus-os`.
+
+## Logs
+
+The driver's log is in `/var/log/ion-venus-os`. To follow it, with readable times:
+
+```bash
+tail -F /var/log/ion-venus-os/current | tai64nlocal
+```
+
+It logs when it starts, how many relays and HANblues it reads, and each service it publishes with its device instance. A device that doesn't answer, or that refuses the passcode or the certificate, is logged once, and again only when the problem changes. A message says when it answers again. For more detail, add `--log-level debug` after `python3 -m ion_venus_os` on the last line of `/data/ion-venus-os/service/run`, then restart the driver.
+
+## What it leaves out
+
+- **Switching.** The services are read only, so neither Venus OS nor VRM can switch the relay's channels or change their mode. The ion-lan package can.
+- **The relay's events and harmonics.** Venus OS has no paths for voltage dips, swells and interruptions, or for harmonic distortion.
+- **The HANblue's other values.** Venus OS's grid meter has no paths for reactive power and energy, tariff counters, the neutral current, or whether the meter lets power through.
+
+## Uninstall
+
+```bash
+/data/ion-venus-os/uninstall.sh
+```
+
+This stops the driver and keeps it from starting at boot. The folder stays, with your configuration; delete it with `rm -r /data/ion-venus-os` if you don't need it anymore.
+
+## Tests
+
+The tests run the driver against the simulated devices from the ion-lan repository. They run on a D-Bus bus of their own, with Victron's localsettings (in `tests/localsettings`) handing out the device instances, and read the services the way Venus OS does. They need Python 3.9 or newer, dbus-daemon, dbus-python and PyGObject, besides what pip installs.
+
+On Debian or Ubuntu, take D-Bus from the distribution:
+
+```bash
+sudo apt install dbus python3-dbus python3-gi
+git clone https://github.com/ionelectricity/ion-lan ../ion-lan
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -e '.[test]' ../ion-lan/python
+ION_LAN_SIMULATOR=../ion-lan/simulator/ion_sim.py .venv/bin/python -m pytest
+```
+
+On macOS, with Homebrew's `dbus` and `glib`, pip builds dbus-python and PyGObject. PyGObject then finds GLib's libraries only with `DYLD_FALLBACK_LIBRARY_PATH`:
+
+```bash
+.venv/bin/pip install -e '.[test]' ../ion-lan/python dbus-python PyGObject
+DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib ION_LAN_SIMULATOR=../ion-lan/simulator/ion_sim.py .venv/bin/python -m pytest
+```
+
+A test that lacks what it needs is skipped and says why. Without `ION_LAN_SIMULATOR`, only the tests that need no device run.
+
+The tests pass on macOS with Python 3.12.13, dbus-daemon 1.16.2, dbus-python 1.5.1 and PyGObject 3.58.1, and with Python 3.9.6, where the D-Bus and install tests were skipped. The driver hasn't been tried on a GX device or with a real relay or HANblue yet.
+
+## Licence
+
+[GNU Affero General Public License v3.0](LICENSE). Victron Energy's velib_python, in `ext/velib_python`, and localsettings, in `tests/localsettings`, keep their MIT licence, in the `LICENSE` file of each folder.
