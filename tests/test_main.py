@@ -11,10 +11,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from .conftest import Simulator
 from .test_services import items
 
 ROOT = Path(__file__).resolve().parent.parent
+GRID = "com.victronenergy.grid.ion_hanblue_1"
+CHANNEL_1, CHANNEL_2 = "com.victronenergy.acload.ion_relay_1_1", "com.victronenergy.acload.ion_relay_1_2"
 
 
 def wait_for_value(reader: Any, name: str, path: str, log: Path, timeout: float = 30) -> dict[str, tuple[Any, str]]:
@@ -34,8 +38,25 @@ def wait_for_value(reader: Any, name: str, path: str, log: Path, timeout: float 
         time.sleep(0.2)
 
 
+def read_like_systemcalc(reader: Any, bus_address: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """velib's DbusMonitor, following grid meters and AC loads the way Venus OS's systemcalc does: it finds the
+    services, their device instances and their values with GetItems when it starts."""
+    import dbus
+    import dbusmonitor
+
+    # DbusMonitor opens a session bus connection of its own and asks for the shared one. Both go to the reader's
+    # connection, which the fixture closes before the test bus stops.
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus_address)
+    monkeypatch.setattr(dbusmonitor, "SessionBus", lambda: reader)
+    monkeypatch.setattr(dbus, "SessionBus", lambda: reader)
+    options = {"code": None, "whenToLog": "configChange", "accessLevel": None}  # the form systemcalc gives them in
+    paths = {path: options for path in ("/Ac/Power", "/Connected", "/CustomName")}
+    return dbusmonitor.DbusMonitor({"com.victronenergy.grid": paths, "com.victronenergy.acload": paths})
+
+
 def test_the_driver_publishes_the_devices(
-    bus_address: str, reader: Any, localsettings: Path, relay: Simulator, hanblue: Simulator, tmp_path: Path
+    bus_address: str, reader: Any, localsettings: Path, relay: Simulator, hanblue: Simulator, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = tmp_path / "config.ini"
     config.write_text(textwrap.dedent(f"""
@@ -63,20 +84,26 @@ def test_the_driver_publishes_the_devices(
         driver = subprocess.Popen([sys.executable, "-m", "ion_venus_os", str(config)], env=environment,
                                   stdout=output, stderr=subprocess.STDOUT)
     try:
-        grid = wait_for_value(reader, "com.victronenergy.grid.ion_hanblue_1", "/Ac/Power", log)
-        load = wait_for_value(reader, "com.victronenergy.acload.ion_relay_1_2", "/Ac/L1/Power", log)
+        grid = wait_for_value(reader, GRID, "/Ac/Power", log)
+        load = wait_for_value(reader, CHANNEL_2, "/Ac/L1/Power", log)
         assert (grid["/Connected"][0], grid["/CustomName"][0], grid["/DeviceInstance"][0]) == (1, "Main meter", 50)
         assert grid["/Ac/Energy/Forward"][0] > 4000  # kWh
         assert (load["/Connected"][0], load["/CustomName"][0]) == (1, "Workshop, channel 2")
         assert load["/DeviceInstance"][0] == 51  # channel 1 has 50
         assert load["/Ac/L1/Power"][0] < 0  # the simulated inverter on channel 2 exports
         names = [str(name) for name in reader.list_names()]
-        assert "com.victronenergy.acload.ion_relay_1_1" in names
-        assert "com.victronenergy.acload.ion_relay_1_3" not in names  # channel 3 isn't published
+        assert CHANNEL_1 in names and "com.victronenergy.acload.ion_relay_1_3" not in names  # 3 isn't published
+
+        monitor = read_like_systemcalc(reader, bus_address, monkeypatch)
+        assert monitor.get_service_list("com.victronenergy.grid") == {GRID: 50}
+        assert monitor.get_service_list("com.victronenergy.acload") == {CHANNEL_1: 50, CHANNEL_2: 51}
+        assert monitor.get_value(GRID, "/Connected") == 1 and monitor.get_value(GRID, "/Ac/Power") is not None
+        assert monitor.get_value(CHANNEL_2, "/CustomName") == "Workshop, channel 2"
+        assert monitor.get_value(CHANNEL_2, "/Ac/Power") < 0
     finally:
         driver.send_signal(signal.SIGTERM)
         code = driver.wait(15)
     said = log.read_text()
     assert code == 0, said
     assert "started for 1 relay and 1 HANblue" in said and said.rstrip().endswith("Stopped"), said
-    assert "com.victronenergy.grid.ion_hanblue_1" not in [str(name) for name in reader.list_names()]
+    assert GRID not in [str(name) for name in reader.list_names()]
