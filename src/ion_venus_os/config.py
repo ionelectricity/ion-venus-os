@@ -1,0 +1,228 @@
+"""The driver's configuration: the devices to publish on D-Bus, and how often to read them.
+
+    [driver]
+    relay_interval = 5
+    hanblue_interval = 15
+
+    [relay 1]
+    name = Workshop
+    address = 192.168.1.50
+    passcode = 12345678
+    position = input
+    phases = L1 L2 L3 L1
+
+    [hanblue 1]
+    name = Main meter
+    address = 192.168.1.60
+
+N in [relay N] and [hanblue N] is part of the device's D-Bus service name, so a device keeps its service when others
+are added or removed. The README describes every option.
+"""
+
+from __future__ import annotations
+
+import configparser
+import math
+import os
+import re
+from dataclasses import dataclass
+
+RELAY_MIN_INTERVAL = 3.0  # the relay refreshes its measurements every 3 seconds
+HANBLUE_MIN_INTERVAL = 10.0  # the HANblue reads the meter at most every 10 seconds
+CHANNELS = (1, 2, 3, 4)
+POSITIONS = {"output": 0, "input": 1}  # as Venus OS writes /Position: 0 the AC output, 1 the AC input
+
+
+class ConfigError(ValueError):
+    """The configuration can't be used. The message names the file, the section and the option."""
+
+
+@dataclass(frozen=True)
+class RelayConfig:
+    index: int
+    address: str
+    position: int  # 0: the loads are on the Victron inverter's AC output; 1: on its AC input
+    name: str | None = None
+    port: int | None = None
+    https: bool | None = None  # None: HTTPS, or plain HTTP when nothing answers on the HTTPS port
+    passcode: str | None = None
+    ca_cert: str | None = None  # file paths
+    verify: bool = True
+    client_cert: str | None = None
+    client_key: str | None = None
+    phases: tuple[int, ...] = (1, 1, 1, 1)  # the phase of each channel, on a relay with four single-phase channels
+    channels: tuple[int, ...] = CHANNELS  # the channels to publish, on such a relay
+
+
+@dataclass(frozen=True)
+class HANblueConfig:
+    index: int
+    address: str
+    name: str | None = None
+    port: int | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    relays: tuple[RelayConfig, ...] = ()
+    hanblues: tuple[HANblueConfig, ...] = ()
+    relay_interval: float = 5.0
+    hanblue_interval: float = 15.0
+
+
+_SECTION = re.compile(r"(relay|hanblue) ([0-9]+)")
+_INTERVALS = {"relay_interval": RELAY_MIN_INTERVAL, "hanblue_interval": HANBLUE_MIN_INTERVAL}
+_RELAY_KEYS = {"name", "address", "port", "https", "passcode", "ca_cert", "verify", "client_cert", "client_key"}
+_RELAY_KEYS |= {"position", "phases", "channels"}
+_HANBLUE_KEYS = {"name", "address", "port"}
+_HTTPS = {"auto": None, "on": True, "off": False}
+_PHASES = {"l1": 1, "l2": 2, "l3": 3, "1": 1, "2": 2, "3": 3}
+_LIST = re.compile(r"[\s,]+")  # the separators in a list of phases or channels
+
+
+def load_config(path: str) -> Config:
+    """Read the configuration file at `path`. Raises ConfigError, saying what is wrong and where."""
+    parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#", ";"))
+    try:
+        with open(path, encoding="utf-8") as file:
+            parser.read_file(file)
+    except OSError as exc:
+        raise ConfigError(f"Can't read {path}: {exc.strerror or exc}") from exc
+    except (configparser.Error, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+    if parser.defaults():
+        raise ConfigError(f"{path}: a [DEFAULT] section isn't supported. Give each device its own options.")
+
+    relays: list[RelayConfig] = []
+    hanblues: list[HANblueConfig] = []
+    intervals: dict[str, float] = {}
+    for section in parser.sections():
+        options = parser[section]
+        where = f"{path}, [{section}]"
+        if section == "driver":
+            _check_keys(where, options, set(_INTERVALS))
+            intervals = {key: _interval(where, key, options[key]) for key in options}
+            continue
+        match = _SECTION.fullmatch(section)
+        if match is None:
+            raise ConfigError(f"{where}: unknown section. Sections are [driver], [relay N] and [hanblue N].")
+        kind, index = match.group(1), int(match.group(2))
+        if not 1 <= index <= 65535:
+            raise ConfigError(f"{where}: N must be from 1 to 65535.")
+        known = relays if kind == "relay" else hanblues
+        if any(device.index == index for device in known):
+            raise ConfigError(f"{where}: another [{kind} N] section has the same N.")
+        name = options.get("name", "").strip() or None
+        if kind == "relay":
+            _check_keys(where, options, _RELAY_KEYS)
+            relays.append(_relay(where, options, index, name))
+        else:
+            _check_keys(where, options, _HANBLUE_KEYS)
+            address = _required(where, options, "address")
+            hanblues.append(HANblueConfig(index=index, address=address, name=name, port=_port(where, options)))
+    if not relays and not hanblues:
+        raise ConfigError(f"{path}: no [relay N] or [hanblue N] section, so there is nothing to publish.")
+    return Config(
+        relays=tuple(sorted(relays, key=lambda r: r.index)),
+        hanblues=tuple(sorted(hanblues, key=lambda h: h.index)),
+        **intervals,
+    )
+
+
+def _relay(where: str, options: configparser.SectionProxy, index: int, name: str | None) -> RelayConfig:
+    address = _required(where, options, "address")
+    https = options.get("https", "auto").strip().lower()
+    if https not in _HTTPS:
+        raise ConfigError(f"{where}: https must be auto, on or off, not {https!r}.")
+    try:
+        verify = options.getboolean("verify", fallback=True)
+    except ValueError as exc:
+        raise ConfigError(f"{where}: verify must be yes or no.") from exc
+    return RelayConfig(
+        index=index, address=address, position=_position(where, options), name=name, port=_port(where, options),
+        https=_HTTPS[https], passcode=options.get("passcode", "").strip() or None,
+        ca_cert=_file(where, options, "ca_cert"), verify=verify, client_cert=_file(where, options, "client_cert"),
+        client_key=_file(where, options, "client_key"), phases=_phases(where, options),
+        channels=_channels(where, options),
+    )
+
+
+def _position(where: str, options: configparser.SectionProxy) -> int:
+    """Where the relay's loads are: the driver can't tell, so the option has no default."""
+    text = options.get("position", "").strip().lower()
+    if not text:
+        raise ConfigError(
+            f"{where}: position is missing. Write input when the relay's loads are on the AC input of the Victron "
+            "inverter or charger, or output when they are on its AC output."
+        )
+    if text not in POSITIONS:
+        raise ConfigError(f"{where}: position must be input or output, not {text!r}.")
+    return POSITIONS[text]
+
+
+def _phases(where: str, options: configparser.SectionProxy) -> tuple[int, ...]:
+    text = options.get("phases", "").strip()
+    if not text:
+        return (1,) * len(CHANNELS)
+    words = _LIST.split(text)
+    if len(words) != len(CHANNELS) or any(word.lower() not in _PHASES for word in words):
+        raise ConfigError(
+            f"{where}: phases must give the phase of each of the four channels, L1, L2 or L3, such as "
+            f"'phases = L1 L2 L3 L1', not {text!r}."
+        )
+    return tuple(_PHASES[word.lower()] for word in words)
+
+
+def _channels(where: str, options: configparser.SectionProxy) -> tuple[int, ...]:
+    text = options.get("channels", "").strip()
+    if not text:
+        return CHANNELS
+    words = _LIST.split(text)
+    if any(word not in {str(channel) for channel in CHANNELS} for word in words) or len(set(words)) != len(words):
+        raise ConfigError(
+            f"{where}: channels must list channel numbers from 1 to 4, each once, such as 'channels = 1 2', "
+            f"not {text!r}."
+        )
+    return tuple(sorted(int(word) for word in words))
+
+
+def _check_keys(where: str, options: configparser.SectionProxy, allowed: set[str]) -> None:
+    unknown = sorted(set(options) - allowed)
+    if unknown:
+        raise ConfigError(f"{where}: unknown option {unknown[0]!r}. The options here are {', '.join(sorted(allowed))}.")
+
+
+def _required(where: str, options: configparser.SectionProxy, key: str) -> str:
+    value = options.get(key, "").strip()
+    if not value:
+        raise ConfigError(f"{where}: {key} is missing.")
+    return value
+
+
+def _port(where: str, options: configparser.SectionProxy) -> int | None:
+    text = options.get("port", "").strip()
+    if not text:
+        return None
+    if not text.isdigit() or not 1 <= int(text) <= 65535:
+        raise ConfigError(f"{where}: port must be a number from 1 to 65535, not {text!r}.")
+    return int(text)
+
+
+def _file(where: str, options: configparser.SectionProxy, key: str) -> str | None:
+    path = options.get(key, "").strip()
+    if not path:
+        return None
+    if not os.path.isfile(path):
+        raise ConfigError(f"{where}: {key}: there is no file at {path}.")
+    return path
+
+
+def _interval(where: str, key: str, text: str) -> float:
+    minimum = _INTERVALS[key]
+    try:
+        seconds = float(text)
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {key} must be a number of seconds, not {text!r}.") from exc
+    if not (math.isfinite(seconds) and seconds >= minimum):
+        raise ConfigError(f"{where}: {key} must be at least {minimum:g} seconds.")
+    return seconds
