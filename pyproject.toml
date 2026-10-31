@@ -12,7 +12,8 @@ license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = ["ion-lan>=0.1,<0.2"]
 # The tests also need dbus-python, PyGObject and dbus-daemon, which Venus OS ships and Linux distributions package.
-optional-dependencies = { test = ["pytest>=7"] }
+# lxml and psutil are for Victron's localsettings, which the tests run.
+optional-dependencies = { test = ["pytest>=7", "lxml>=5", "psutil>=5"] }
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Operating System :: POSIX :: Linux",
@@ -28,7 +29,7 @@ Homepage = "https://github.com/ionelectricity/ion-venus-os"
 [tool.ruff]
 line-length = 120
 target-version = "py39"
-extend-exclude = ["ext"]
+extend-exclude = ["ext", "tests/localsettings"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "I", "UP"]
