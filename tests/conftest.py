@@ -19,8 +19,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -160,3 +162,86 @@ def closed_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return int(probe.getsockname()[1])
+
+
+# Connections to the test bus, and Victron's localsettings on it.
+
+LOCALSETTINGS = Path(__file__).resolve().parent / "localsettings" / "localsettings.py"
+
+
+def _connection(address: str) -> Any:
+    import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
+
+    DBusGMainLoop(set_as_default=True)  # every connection on GLib's default main context, which call() runs
+    return dbus.bus.BusConnection(address)
+
+
+@pytest.fixture
+def bus(bus_address: str) -> Iterator[Any]:
+    """A connection to the test bus, such as the driver's."""
+    connection = _connection(bus_address)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def reader(bus_address: str) -> Iterator[Any]:
+    """A second connection to the test bus, such as Venus OS's, to read the driver's services with."""
+    connection = _connection(bus_address)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def localsettings(bus_address: str, tmp_path: Path) -> Iterator[Path]:
+    """Victron's settings service on the test bus, with its settings file in a folder of its own. Yields its log."""
+    pytest.importorskip("lxml")
+    pytest.importorskip("psutil")
+    folder, log = tmp_path / "settings", tmp_path / "localsettings.log"
+    folder.mkdir()
+    with open(log, "w", encoding="utf-8") as output:
+        process = subprocess.Popen(
+            [sys.executable, str(LOCALSETTINGS), "--path", str(folder), "--no-delay"],
+            env={**os.environ, "DBUS_SESSION_BUS_ADDRESS": bus_address}, stdout=output, stderr=subprocess.STDOUT,
+        )
+    try:
+        yield log
+    finally:
+        process.terminate()
+        process.wait(10)
+
+
+def log_text(log: Path) -> str:
+    return "localsettings said:\n" + log.read_text(encoding="utf-8", errors="replace")[-3000:]
+
+
+def call(connection: Any, name: str, path: str, method: str, *args: Any, seconds: float = 5) -> Any:
+    """Call a com.victronenergy.BusItem method, and run GLib's default main context until the answer comes, so that
+    a service in this same process can answer."""
+    from gi.repository import GLib
+
+    answers: list[Any] = []
+    connection.get_object(name, path).get_dbus_method(method, "com.victronenergy.BusItem")(
+        *args, reply_handler=lambda *values: answers.append(values[0] if values else None),
+        error_handler=answers.append,
+    )
+    context = GLib.MainContext.default()
+    deadline = time.monotonic() + seconds
+    while not answers and time.monotonic() < deadline:
+        if not context.iteration(False):
+            time.sleep(0.01)
+    assert answers, f"{name} {path}: no answer to {method} within {seconds} s"
+    if isinstance(answers[0], Exception):
+        raise answers[0]
+    return answers[0]
+
+
+@pytest.fixture
+def connect(bus_address: str) -> Callable[[], Any]:
+    """What a service calls for its own connection, here to the test bus. Each service closes its connection."""
+    return lambda: _connection(bus_address)
