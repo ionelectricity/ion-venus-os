@@ -21,8 +21,10 @@ GRID = "com.victronenergy.grid.ion_hanblue_1"
 CHANNEL_1, CHANNEL_2 = "com.victronenergy.acload.ion_relay_1_1", "com.victronenergy.acload.ion_relay_1_2"
 
 
-def wait_for_value(reader: Any, name: str, path: str, log: Path, timeout: float = 30) -> dict[str, tuple[Any, str]]:
-    """Every path of the service `name`, once `path` has a value."""
+def wait_for_value(reader: Any, name: str, path: str, driver: subprocess.Popen[bytes], log: Path,
+                   timeout: float = 60) -> dict[str, tuple[Any, str]]:
+    """Every path of the service `name`, once `path` has a value. It takes about a second; the timeout is for a
+    computer under heavy load, where the driver once took over 30 s to start."""
     import dbus
 
     deadline = time.monotonic() + timeout
@@ -34,7 +36,9 @@ def wait_for_value(reader: Any, name: str, path: str, log: Path, timeout: float 
         except dbus.exceptions.DBusException:
             pass  # not on the bus yet
         if time.monotonic() > deadline:
-            raise AssertionError(f"{name} {path} has no value after {timeout} s. The driver said:\n{log.read_text()}")
+            state = "still running" if driver.poll() is None else f"gone, with exit code {driver.returncode}"
+            raise AssertionError(f"{name} {path} has no value after {timeout} s. The driver is {state}, and "
+                                 f"said:\n{log.read_text()}")
         time.sleep(0.2)
 
 
@@ -84,8 +88,8 @@ def test_the_driver_publishes_the_devices(
         driver = subprocess.Popen([sys.executable, "-m", "ion_venus_os", str(config)], env=environment,
                                   stdout=output, stderr=subprocess.STDOUT)
     try:
-        grid = wait_for_value(reader, GRID, "/Ac/Power", log)
-        load = wait_for_value(reader, CHANNEL_2, "/Ac/L1/Power", log)
+        grid = wait_for_value(reader, GRID, "/Ac/Power", driver, log)
+        load = wait_for_value(reader, CHANNEL_2, "/Ac/L1/Power", driver, log)
         assert (grid["/Connected"][0], grid["/CustomName"][0], grid["/DeviceInstance"][0]) == (1, "Main meter", 50)
         assert grid["/Ac/Energy/Forward"][0] > 4000  # kWh
         assert (load["/Connected"][0], load["/CustomName"][0]) == (1, "Workshop, channel 2")
