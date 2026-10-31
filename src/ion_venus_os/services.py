@@ -48,22 +48,26 @@ class Service:
                  connect: Callable[[], Any] = new_connection) -> None:
         self.name = name
         self._bus = connect()
-        self.instance = device_instance(self._bus, unique, device_class)
-        service = VeDbusService(name, bus=self._bus, register=False)
-        service.add_mandatory_paths(
-            processname="ion-venus-os", processversion=__version__, connection=f"LAN {address}",
-            deviceinstance=self.instance, productid=PRODUCT_ID, productname=product, firmwareversion=firmware,
-            hardwareversion=None, connected=0,
-        )
-        service.add_path("/Serial", serial)
-        service.add_path("/CustomName", custom_name)
-        for path, value in (fixed or {}).items():
-            service.add_path(path, value)
-        for path, value in values.items():
-            service.add_path(path, value, gettextcallback=text)
-        self._paths = tuple(values)
-        self._service = service
-        service.register()
+        try:
+            self.instance = device_instance(self._bus, unique, device_class)
+            service = VeDbusService(name, bus=self._bus, register=False)
+            service.add_mandatory_paths(
+                processname="ion-venus-os", processversion=__version__, connection=f"LAN {address}",
+                deviceinstance=self.instance, productid=PRODUCT_ID, productname=product, firmwareversion=firmware,
+                hardwareversion=None, connected=0,
+            )
+            service.add_path("/Serial", serial)
+            service.add_path("/CustomName", custom_name)
+            for path, value in (fixed or {}).items():
+                service.add_path(path, value)
+            for path, value in values.items():
+                service.add_path(path, value, gettextcallback=text)
+            self._paths = tuple(values)
+            self._service = service
+            service.register()  # raises when another program has the name
+        except BaseException:
+            self._bus.close()  # the service's own connection, which nothing else will close
+            raise
 
     def update(self, values: Values, connected: bool) -> None:
         """Set the measurements, and whether the device answers, in one ItemsChanged signal."""
