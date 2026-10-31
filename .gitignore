@@ -11,3 +11,6 @@ venv/
 
 # File system
 .DS_Store
+
+# release.py's output
+dist/

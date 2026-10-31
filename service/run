@@ -1,0 +1,10 @@
+#!/bin/sh
+# daemontools runs this, and runs it again whenever the driver stops. The driver logs to stderr, which goes to
+# log/run's multilog.
+exec 2>&1
+DIR=/data/ion-venus-os
+export PYTHONPATH="$DIR/lib:$DIR:$DIR/ext/velib_python"
+# A configuration the driver can't use would stop it at once, and daemontools would start it again every second:
+# check it first, and wait a minute before trying again.
+python3 -m ion_venus_os --check "$DIR/config.ini" || exec sleep 60
+exec python3 -m ion_venus_os "$DIR/config.ini"

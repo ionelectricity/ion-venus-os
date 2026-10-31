@@ -35,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--log-level", choices=_LOG_LEVELS, default="info", help="the least important messages to log (default: info)"
     )
+    parser.add_argument("--check", action="store_true", help="check the configuration file, then exit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=args.log_level.upper(), format="%(levelname)s %(name)s: %(message)s")
@@ -45,6 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         _LOGGER.error("%s", exc)
         return EXIT_CONFIG
+    if args.check:
+        devices = f"{_count(len(config.relays), 'relay')} and {_count(len(config.hanblues), 'HANblue')}"
+        print(f"{args.config}: the configuration is good, with {devices}.")
+        return 0
 
     # Imported only now, since a check of the command line or the configuration needs neither D-Bus nor GLib.
     from dbus.mainloop.glib import DBusGMainLoop
