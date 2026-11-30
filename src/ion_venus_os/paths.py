@@ -1,8 +1,9 @@
 """What the driver publishes on D-Bus: the measurement paths of each service, with their values in Venus OS's units.
 
 Venus OS reads a grid meter and an AC load from the same paths (the "dbus" page of Victron's Venus OS wiki): power in
-watts, voltage in volts, current in amperes, energy in kilowatt-hours and frequency in hertz. A value the device
-doesn't report is None, which velib sends as Venus OS's invalid value, shown as "---".
+watts, voltage in volts, current in amperes, energy in kilowatt-hours and frequency in hertz. The wiki doesn't list
+/Ac/Frequency for these services, but Victron's own energy meter driver publishes it for every role, so the driver does
+too. A value the device doesn't report is None, which velib sends as Venus OS's invalid value, shown as "---".
 
 The functions are pure: each takes a reading from ion-lan, or None while there is none, and returns every path of
 its service with its value. A service creates its paths from the first result and then only changes their values,
@@ -17,18 +18,18 @@ from typing import Any, Optional
 from ion_lan import ChannelReading, MeterReading, RelayReading
 
 Values = dict[str, Optional[float]]
-
-THREE_PHASES = (1, 2, 3)  # on a three-phase relay, channels 1 to 3 are L1 to L3; channel 4 is the neutral
+Groups = dict[int, tuple[int, ...]]  # the channels of each relay group, by group number
 
 
 def grid_values(reading: MeterReading | None, phases: Sequence[int]) -> Values:
     """A HANblue's meter, as Venus OS reads a grid meter. `phases` are the phases the service has paths for."""
     by_phase = {} if reading is None else {phase.phase: phase for phase in reading.phases}
     values = _totals(
-        reading,
         power=_get(reading, "active_power"),
         power_factor=_get(reading, "power_factor"),
         frequency=_get(reading, "frequency"),
+        imported=_get(reading, "energy_imported"),
+        exported=_get(reading, "energy_exported"),
     )
     for number in phases:
         phase = by_phase.get(number)
@@ -39,30 +40,54 @@ def grid_values(reading: MeterReading | None, phases: Sequence[int]) -> Values:
 
 
 def channel_values(reading: RelayReading | None, channel: int, phase: int) -> Values:
-    """One channel of a relay with four single-phase channels, as Venus OS reads an AC load on `phase`."""
+    """One channel of a relay, as Venus OS reads an AC load on `phase`, with the power factor the relay measures."""
     found = _channel(reading, channel)
+    power_factor = _get(found, "power_factor")
     values = _totals(
-        found,
         power=_get(found, "active_power"),
-        power_factor=_get(found, "power_factor"),
+        power_factor=power_factor,
         frequency=_get(found, "frequency"),
+        imported=_get(found, "energy_imported"),
+        exported=_get(found, "energy_exported"),
     )
-    values.update(_line(phase, found))
+    values.update(_line(phase, [found], power_factor))
     return values
 
 
-def three_phase_values(reading: RelayReading | None) -> Values:
-    """A three-phase relay, as Venus OS reads an AC load on three phases. Venus OS has no path for the neutral."""
+def group_channels(reading: RelayReading) -> Groups:
+    """The relay groups that exist, each with its channels in order, such as {1: (1, 2, 3), 2: (4,)}.
+
+    They come from each channel's group, which is the relay's group map and covers all four channels. While an
+    installer regroups the channels, reading.groups can leave a group out of one reading (ion-lan's data model says
+    so), and the group's load would then vanish for that reading."""
+    found: dict[int, list[int]] = {}
+    for channel in reading.channels:
+        found.setdefault(channel.group, []).append(channel.channel)
+    return {group: tuple(sorted(found[group])) for group in sorted(found)}
+
+
+def group_values(reading: RelayReading | None, channels: Sequence[int], phases: Sequence[int]) -> Values:
+    """A relay group, as Venus OS reads an AC load: `channels` are the group's channels and `phases` the phase of
+    each of the relay's four channels, 1 to 3.
+
+    Each phase that the group's channels are on gets the sum of their power, current and energy, the voltage of the
+    first of them (channels on one phase measure the same voltage), and their active power over their apparent power
+    as its power factor. The group's power, power factor and energy are those of all its channels, and its frequency
+    is its first channel's."""
     live = None if reading is None or reading.stale else reading
-    lines = [_channel(live, number) for number in THREE_PHASES]
+    found = [_channel(live, number) for number in channels]
+    power = _sum(found, "active_power")
     values = _totals(
-        live,
-        power=_get(live, "active_power"),
-        power_factor=_power_factor(lines),
-        frequency=_get(lines[0], "frequency"),
+        power=power,
+        power_factor=_ratio(power, _sum(found, "apparent_power")),
+        frequency=_get(found[0], "frequency"),
+        imported=_sum(found, "energy_imported"),
+        exported=_sum(found, "energy_exported"),
     )
-    for number, found in zip(THREE_PHASES, lines):
-        values.update(_line(number, found))
+    for phase in sorted({phases[number - 1] for number in channels}):
+        on_phase = [channel for number, channel in zip(channels, found) if phases[number - 1] == phase]
+        active = _sum(on_phase, "active_power")
+        values.update(_line(phase, on_phase, _ratio(active, _sum(on_phase, "apparent_power"))))
     return values
 
 
@@ -92,31 +117,46 @@ def _get(item: Any, attribute: str) -> float | None:
     return None if item is None else getattr(item, attribute)
 
 
+def _sum(channels: Sequence[ChannelReading | None], attribute: str) -> float | None:
+    """The sum of the channels' values, or None when one of the channels has no reading."""
+    if not channels or any(channel is None for channel in channels):
+        return None
+    return sum(getattr(channel, attribute) for channel in channels)
+
+
+def _ratio(active: float | None, apparent: float | None) -> float | None:
+    """A power factor, active over apparent power: none for a load that draws nothing."""
+    if active is None or apparent is None or apparent <= 0:
+        return None
+    return active / apparent
+
+
 def _kwh(watt_hours: float | None) -> float | None:
     return None if watt_hours is None else watt_hours / 1000
 
 
-def _totals(source: Any, *, power: float | None, power_factor: float | None, frequency: float | None) -> Values:
-    """The paths for the whole service. `source` has the energy counters, in watt-hours."""
+def _totals(*, power: float | None, power_factor: float | None, frequency: float | None, imported: float | None,
+            exported: float | None) -> Values:
+    """The paths for the whole service, with the energy counters in watt-hours."""
     return {
         "/Ac/Power": power,
         "/Ac/PowerFactor": power_factor,
         "/Ac/Frequency": frequency,
-        "/Ac/Energy/Forward": _kwh(_get(source, "energy_imported")),
-        "/Ac/Energy/Reverse": _kwh(_get(source, "energy_exported")),
+        "/Ac/Energy/Forward": _kwh(imported),
+        "/Ac/Energy/Reverse": _kwh(exported),
     }
 
 
-def _line(number: int, channel: ChannelReading | None) -> Values:
-    """The paths of one phase, from the relay channel that measures it."""
+def _line(number: int, channels: Sequence[ChannelReading | None], power_factor: float | None) -> Values:
+    """The paths of one phase, from the relay channels on it."""
     line = f"/Ac/L{number}"
     return {
-        f"{line}/Voltage": _get(channel, "voltage"),
-        f"{line}/Current": _get(channel, "current"),
-        f"{line}/Power": _get(channel, "active_power"),
-        f"{line}/PowerFactor": _get(channel, "power_factor"),
-        f"{line}/Energy/Forward": _kwh(_get(channel, "energy_imported")),
-        f"{line}/Energy/Reverse": _kwh(_get(channel, "energy_exported")),
+        f"{line}/Voltage": _get(channels[0], "voltage"),
+        f"{line}/Current": _sum(channels, "current"),
+        f"{line}/Power": _sum(channels, "active_power"),
+        f"{line}/PowerFactor": power_factor,
+        f"{line}/Energy/Forward": _kwh(_sum(channels, "energy_imported")),
+        f"{line}/Energy/Reverse": _kwh(_sum(channels, "energy_exported")),
     }
 
 
@@ -125,13 +165,3 @@ def _channel(reading: RelayReading | None, number: int) -> ChannelReading | None
     if reading is None or reading.stale:
         return None
     return next((channel for channel in reading.channels if channel.channel == number), None)
-
-
-def _power_factor(lines: Sequence[ChannelReading | None]) -> float | None:
-    """The power factor of the three phases together: their active power over their apparent power."""
-    if any(line is None for line in lines):
-        return None
-    apparent = sum(line.apparent_power for line in lines if line is not None)
-    if apparent <= 0:
-        return None
-    return sum(line.active_power for line in lines if line is not None) / apparent
