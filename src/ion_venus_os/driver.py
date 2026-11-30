@@ -101,8 +101,9 @@ class Driver:
             if before is not None:
                 _LOGGER.info("%s: the relay groups changed from %s to %s", label, _groups(before), _groups(groups))
             self._layouts[settings.index] = groups
-            for number in set(before or ()) - set(groups):
-                self._failed.pop((settings.index, number), None)  # if it comes back, its errors are news again
+            for number in {*(before or ()), *groups}:
+                if (before or {}).get(number) != groups.get(number):  # its errors are news again, with its channels
+                    self._failed.pop((settings.index, number), None)
         for number in sorted(services):
             channels, service = services[number]
             if groups.get(number) != channels:

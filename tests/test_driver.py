@@ -139,6 +139,41 @@ def test_a_relay_that_cant_be_read_shows_dashes(
         assert measured() == {None} and loads(reader) == [GROUP.format(1), GROUP.format(2)]
 
 
+def test_a_group_that_cant_be_published_is_news_again_after_a_regroup(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A group whose service can't be made is logged once, however many ticks try again, and once more when a regroup
+    changes its channels, with them."""
+    pytest.importorskip("dbus")
+    from ion_venus_os import driver as module
+    from ion_venus_os.state import RelayState, Snapshot
+
+    from .samples import four_channel_reading
+    from .test_services import relay_info
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the name is taken")
+
+    monkeypatch.setattr(module, "group_load", refuse)
+    caplog.set_level(logging.INFO, logger="ion_venus_os")
+    settings = RelayConfig(index=1, address="127.0.0.1", position=1, loads="groups")
+    driver = module.Driver(Config(relays=(settings,)))  # never started: the test hands it the readings
+
+    class Reader:
+        snapshot: Callable[[], Snapshot]
+
+    driver.reader = Reader()  # type: ignore[assignment]
+    for groups in ((1, 1, 1, 2), (1, 1, 1, 2), (1, 1, 2, 2), (1, 1, 2, 2)):
+        state = RelayState(reachable=True, info=relay_info(), reading=four_channel_reading(groups=groups))
+        driver.reader.snapshot = lambda state=state: Snapshot(relays={1: state})  # type: ignore[misc]
+        driver.tick()
+        driver.tick()
+    assert messages(caplog, "can't publish") == [
+        f"Relay 1 at 127.0.0.1, group {number}: can't publish it on D-Bus: the name is taken"
+        for number in ("1 (channels 1, 2, 3)", "2 (channel 4)", "1 (channels 1, 2)", "2 (channels 3, 4)")
+    ]
+
+
 def test_channel_loads_stay_as_they_are_when_the_groups_change(
     connect: Callable[[], Any], reader: Any, localsettings: Path, grouped_relay: Simulator,
     caplog: pytest.LogCaptureFixture,
