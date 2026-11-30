@@ -193,7 +193,7 @@ DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib ION_LAN_SIMULATOR=../ion-lan/simula
 
 A test that lacks what it needs is skipped and says why. Without `ION_LAN_SIMULATOR`, only the tests that need no device run. Where D-Bus can't be installed, [docs/NOTES.md](docs/NOTES.md) shows how the tests ran with the distribution's packages unpacked into a folder.
 
-Version 0.2.0's 82 tests pass on Amazon Linux 2023 with Python 3.9.25, dbus-daemon 1.12.28, dbus-python 1.2.18, PyGObject 3.48.2 and GLib 2.82.2, and on Python 3.12.13, where the 12 D-Bus tests were skipped. Version 0.1.0's passed on macOS; 0.2.0's haven't run there. The driver hasn't been tried on a GX device or with a real relay or HANblue yet.
+Version 0.2.0's 85 tests pass on Amazon Linux 2023 with Python 3.9.25, dbus-daemon 1.12.28, dbus-python 1.2.18, PyGObject 3.48.2 and GLib 2.82.2, and on Python 3.12.13, where the 15 that need dbus-python were skipped. Version 0.1.0's passed on macOS; 0.2.0's haven't run there. The driver hasn't been tried on a GX device or with a real relay or HANblue yet.
 
 ## Licence
 
