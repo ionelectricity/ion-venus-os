@@ -8,10 +8,13 @@ import subprocess
 import sys
 import textwrap
 import time
+import types
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from ion_venus_os.__main__ import _signal_adder
 
 from .conftest import Simulator
 from .test_services import items
@@ -111,3 +114,26 @@ def test_the_driver_publishes_the_devices(
     assert code == 0, said
     assert "started for 1 relay and 1 HANblue" in said and said.rstrip().endswith("Stopped"), said
     assert GRID not in [str(name) for name in reader.list_names()]
+
+
+def fake_gi(monkeypatch: pytest.MonkeyPatch, glib_unix: Any) -> None:
+    """A gi package whose GLibUnix is `glib_unix`, or that has no GLibUnix when it is None."""
+    def require_version(namespace: str, version: str) -> None:
+        if glib_unix is None:
+            raise ValueError(f"Namespace {namespace} not available")
+
+    monkeypatch.setitem(sys.modules, "gi", types.SimpleNamespace(require_version=require_version))
+    monkeypatch.setitem(sys.modules, "gi.repository", types.SimpleNamespace(GLibUnix=glib_unix))
+
+
+@pytest.mark.parametrize(
+    ("glib_unix", "chosen"),
+    [
+        (types.SimpleNamespace(signal_add="GLibUnix.signal_add"), "GLibUnix.signal_add"),  # GLib 2.80 or newer
+        (types.SimpleNamespace(signal_add_full="GLibUnix.signal_add_full"), "GLib.unix_signal_add"),  # PyGObject 3.48
+        (None, "GLib.unix_signal_add"),  # GLib before 2.80
+    ],
+)
+def test_the_signal_handler_finds_its_function(monkeypatch: pytest.MonkeyPatch, glib_unix: Any, chosen: str) -> None:
+    fake_gi(monkeypatch, glib_unix)
+    assert _signal_adder(types.SimpleNamespace(unix_signal_add="GLib.unix_signal_add")) == chosen

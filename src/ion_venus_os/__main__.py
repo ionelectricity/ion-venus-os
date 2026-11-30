@@ -82,7 +82,8 @@ def _quit(loop: Any) -> bool:
 
 def _signal_adder(glib: Any) -> Any:
     """GLib.unix_signal_add, under its new name where GLib has one. GLib 2.80 moved the Unix functions to GLibUnix and
-    PyGObject warns about the old names, but Venus OS's GLib may be older."""
+    PyGObject warns about the old names, but Venus OS's GLib may be older. A PyGObject older than its GLib can also
+    have GLibUnix without signal_add: PyGObject 3.48 with GLib 2.82 has only signal_add_full there."""
     import gi
 
     try:
@@ -90,7 +91,7 @@ def _signal_adder(glib: Any) -> Any:
         from gi.repository import GLibUnix
     except (ImportError, ValueError):
         return glib.unix_signal_add
-    return GLibUnix.signal_add
+    return getattr(GLibUnix, "signal_add", None) or glib.unix_signal_add
 
 
 def _count(number: int, thing: str) -> str:
