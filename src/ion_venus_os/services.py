@@ -13,6 +13,7 @@ the group's service again.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from collections.abc import Callable
@@ -48,6 +49,7 @@ class Service:
                  connect: Callable[[], Any] = new_connection) -> None:
         self.name = name
         self._bus = connect()
+        service = None
         try:
             self.instance = device_instance(self._bus, unique, device_class)
             service = VeDbusService(name, bus=self._bus, register=False)
@@ -66,7 +68,11 @@ class Service:
             self._service = service
             service.register()  # raises when another program has the name
         except BaseException:
-            _close(self._bus)  # the service's own connection, which nothing else will close
+            try:
+                if service is not None:  # its exported paths would keep it and its connection alive for good
+                    service.__del__()
+            finally:
+                _close(self._bus)  # the service's own connection, which nothing else will close
             raise
 
     def update(self, values: Values, connected: bool) -> None:
@@ -82,8 +88,10 @@ class Service:
 
     def close(self) -> None:
         """Take the service off D-Bus now, rather than whenever Python collects it, as vedbus.py describes."""
-        self._service.__del__()
-        _close(self._bus)
+        try:
+            self._service.__del__()
+        finally:
+            _close(self._bus)  # which also gives up the name, should unexporting have failed
 
 
 def _close(bus: Any) -> None:
@@ -116,16 +124,24 @@ def grid_service(settings: HANblueConfig, info: HANblueInfo, reading: MeterReadi
 
 def channel_loads(settings: RelayConfig, info: RelayInfo, reading: RelayReading | None,
                   connect: Callable[[], Any] = new_connection) -> list[Service]:
-    """A relay with loads = channels: an AC load for each channel it publishes, on that channel's phase."""
+    """A relay with loads = channels: an AC load for each channel it publishes, on that channel's phase. They are made
+    together: when one can't be, those made already are closed, since they would keep their names and block the next
+    try."""
     name, unique, title, common = _relay(settings, info, connect)
-    return [
-        Service(
-            name=f"{name}_{channel}", unique=f"{unique}_{channel}", custom_name=f"{title}, channel {channel}",
-            values=channel_values(reading, channel, settings.phases[channel - 1]),
-            fixed=_load_paths(settings, (channel,)), **common,
-        )
-        for channel in settings.channels
-    ]
+    made: list[Service] = []
+    try:
+        for channel in settings.channels:
+            made.append(Service(
+                name=f"{name}_{channel}", unique=f"{unique}_{channel}", custom_name=f"{title}, channel {channel}",
+                values=channel_values(reading, channel, settings.phases[channel - 1]),
+                fixed=_load_paths(settings, (channel,)), **common,
+            ))
+    except BaseException:
+        for service in made:
+            with contextlib.suppress(Exception):
+                service.close()
+        raise
+    return made
 
 
 def group_load(settings: RelayConfig, info: RelayInfo, group: int, channels: tuple[int, ...],

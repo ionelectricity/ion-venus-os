@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from ion_lan import HANblueInfo, RelayInfo
 
 from ion_venus_os.config import HANblueConfig, RelayConfig
@@ -133,6 +135,50 @@ def test_a_group_on_one_phase_has_its_phase(connect: Callable[[], Any], reader: 
     finally:
         second.close()
         third.close()
+
+
+def test_a_service_that_cant_get_its_name_leaves_nothing_behind(
+    connect: Callable[[], Any], reader: Any, bus: Any, localsettings: Path
+) -> None:
+    """The driver tries again at each tick while another program has the name, so a failed try must free all it made:
+    the service's exported paths would otherwise keep it and its connection alive."""
+    import dbus
+    from vedbus import VeDbusService
+
+    from ion_venus_os.services import group_load
+
+    settings = RelayConfig(index=4, address="192.168.1.53", position=1, loads="groups")
+    name = "com.victronenergy.acload.ion_relay_4_group_1"
+    bus.request_name(name, dbus.bus.NAME_FLAG_DO_NOT_QUEUE)  # another program has the name
+    for _ in range(5):
+        with pytest.raises(dbus.exceptions.NameExistsException):
+            group_load(settings, relay_info(), 1, (1, 2, 3), None, connect=connect)
+    gc.collect()
+    assert [o for o in gc.get_objects() if isinstance(o, VeDbusService) and o.name == name] == []
+
+
+def test_channel_loads_are_made_all_or_none(
+    connect: Callable[[], Any], reader: Any, bus: Any, localsettings: Path
+) -> None:
+    """When one channel's load can't be made, those made before it go too: left on D-Bus, they would hold their
+    names, and every later try would fail on them."""
+    import dbus
+
+    from ion_venus_os.services import channel_loads
+
+    settings = RelayConfig(index=5, address="192.168.1.54", position=1, channels=(1, 2))
+    names = ["com.victronenergy.acload.ion_relay_5_1", "com.victronenergy.acload.ion_relay_5_2"]
+    bus.request_name(names[1], dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+    with pytest.raises(dbus.exceptions.NameExistsException):
+        channel_loads(settings, relay_info(), None, connect=connect)
+    assert names[0] not in [str(name) for name in reader.list_names()]
+    bus.release_name(names[1])
+    services = channel_loads(settings, relay_info(), None, connect=connect)
+    try:
+        assert [service.name for service in services] == names
+    finally:
+        for service in services:
+            service.close()
 
 
 def test_a_group_made_again_keeps_its_device_instance(
