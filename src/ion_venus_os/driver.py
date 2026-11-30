@@ -1,22 +1,27 @@
 """Keeping Venus OS's D-Bus services in step with what the reader last read.
 
 The main thread, which runs GLib's main loop and answers D-Bus, calls tick() every second. A device's services are made
-at the first tick after the reader learns who the device is (a HANblue also needs a reading, for its phases); after
-that, each tick copies the newest values into them.
+at the first tick after the reader learns who the device is. A HANblue also needs a reading, for its phases, and so
+does a relay with loads = groups, for its relay groups. After that, each tick copies the newest values into them.
+
+With loads = groups, each tick also follows the relay's groups, which an installer can change while the driver runs:
+a new group gets a service, the service of a group that is gone leaves D-Bus, and a group whose channels changed gets
+its service made again, since its paths and its name change with them. Each group keeps its device instance.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
+from functools import partial
 from typing import Any
 
-from ion_lan import RelayVariant
+from ion_lan import RelayInfo, RelayReading
 
 from .config import Config, HANblueConfig, RelayConfig
-from .paths import channel_values, grid_values, three_phase_values
+from .paths import Groups, channel_values, grid_values, group_channels, group_values
 from .reader import Reader
-from .services import Service, grid_service, load_services, new_connection
+from .services import Service, channel_list, channel_loads, grid_service, group_load, new_connection
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,9 +33,11 @@ class Driver:
         self.config = config
         self.reader = Reader(config)
         self._connect = connect
-        self._relays: dict[int, tuple[RelayVariant, list[Service]]] = {}
+        self._channels: dict[int, list[Service]] = {}  # loads = channels: each relay's loads, in channel order
+        self._groups: dict[int, dict[int, tuple[tuple[int, ...], Service]]] = {}  # loads = groups: by group
+        self._layouts: dict[int, Groups] = {}  # loads = groups: the groups each relay had at the last reading
         self._meters: dict[int, Service] = {}
-        self._failed: dict[int | str, str] = {}  # the last error in making a device's services, to log it once
+        self._failed: dict[Hashable, str] = {}  # the last error in making a service, to log it once
 
     def start(self) -> None:
         self.reader.start()
@@ -38,10 +45,12 @@ class Driver:
     def stop(self) -> None:
         """Stop reading, and take every service off D-Bus."""
         self.reader.stop()
-        services = [s for _, relay in self._relays.values() for s in relay] + list(self._meters.values())
-        for service in services:
+        services = [s for loads in self._channels.values() for s in loads]
+        services += [s for groups in self._groups.values() for _, s in groups.values()]
+        for service in [*services, *self._meters.values()]:
             service.close()
-        self._relays.clear()
+        self._channels.clear()
+        self._groups.clear()
         self._meters.clear()
 
     def tick(self) -> bool:
@@ -49,30 +58,63 @@ class Driver:
         try:
             snapshot = self.reader.snapshot()
             for relay in self.config.relays:
-                self._update_relay(relay, snapshot.relays[relay.index])
+                if relay.loads == "groups":
+                    self._update_groups(relay, snapshot.relays[relay.index])
+                else:
+                    self._update_channels(relay, snapshot.relays[relay.index])
             for hanblue in self.config.hanblues:
                 self._update_meter(hanblue, snapshot.meters[hanblue.index])
         except Exception:  # a bug: log it, and carry on at the next tick rather than stop updating for good
             _LOGGER.exception("Updating the D-Bus services failed")
         return True
 
-    def _update_relay(self, settings: RelayConfig, state: Any) -> None:
-        known = self._relays.get(settings.index)
-        if known is None:
+    def _update_channels(self, settings: RelayConfig, state: Any) -> None:
+        services = self._channels.get(settings.index)
+        if services is None:
             if state.info is None:
                 return  # not reached yet
-            services = self._make(settings.index, f"Relay {settings.index} at {settings.address}",
-                                  lambda: load_services(settings, state.info, state.reading, connect=self._connect))
+            services = self._make(settings.index, _label(settings),
+                                  lambda: channel_loads(settings, state.info, state.reading, connect=self._connect))
             if services is None:
                 return
-            known = self._relays[settings.index] = (state.info.variant, services)
-        variant, services = known
+            self._channels[settings.index] = services
         connected = bool(state.reachable)
-        if variant is RelayVariant.THREE_PHASE:
-            services[0].update(three_phase_values(state.reading), connected)
-            return
         for service, channel in zip(services, settings.channels):
             service.update(channel_values(state.reading, channel, settings.phases[channel - 1]), connected)
+
+    def _update_groups(self, settings: RelayConfig, state: Any) -> None:
+        if state.info is None:
+            return  # not reached yet
+        services = self._groups.setdefault(settings.index, {})
+        if state.reading is not None:  # while the relay doesn't answer, its groups' services stay as they are
+            self._follow_groups(settings, state.info, state.reading, services)
+        connected = bool(state.reachable)
+        for channels, service in services.values():
+            service.update(group_values(state.reading, channels, settings.phases), connected)
+
+    def _follow_groups(self, settings: RelayConfig, info: RelayInfo, reading: RelayReading,
+                       services: dict[int, tuple[tuple[int, ...], Service]]) -> None:
+        """Make, close and make again the services of the relay's groups, so that they match the reading's groups."""
+        label, groups = _label(settings), group_channels(reading)
+        before = self._layouts.get(settings.index)
+        if groups != before:
+            if before is not None:
+                _LOGGER.info("%s: the relay groups changed from %s to %s", label, _groups(before), _groups(groups))
+            self._layouts[settings.index] = groups
+            for number in set(before or ()) - set(groups):
+                self._failed.pop((settings.index, number), None)  # if it comes back, its errors are news again
+        for number in sorted(services):
+            channels, service = services[number]
+            if groups.get(number) != channels:
+                del services[number]
+                self._close(f"{label}, group {number} ({channel_list(channels)})", service)
+        for number, channels in groups.items():
+            if number not in services:
+                made = self._make((settings.index, number), f"{label}, group {number} ({channel_list(channels)})",
+                                  partial(group_load, settings, info, number, channels, reading,
+                                          connect=self._connect))
+                if made is not None:
+                    services[number] = (channels, made)
 
     def _update_meter(self, settings: HANblueConfig, state: Any) -> None:
         service = self._meters.get(settings.index)
@@ -87,7 +129,7 @@ class Driver:
             self._meters[settings.index] = service
         service.update(grid_values(state.reading, state.phases), bool(state.reachable))
 
-    def _make(self, key: int | str, label: str, make: Callable[[], Any]) -> Any:
+    def _make(self, key: Hashable, label: str, make: Callable[[], Any]) -> Any:
         """Make a device's services, logging each failure once and then trying again at each tick."""
         try:
             made = make()
@@ -100,3 +142,24 @@ class Driver:
         for service in made if isinstance(made, list) else [made]:
             _LOGGER.info("%s: published as %s, device instance %d", label, service.name, service.instance)
         return made
+
+    @staticmethod
+    def _close(label: str, service: Service) -> None:
+        try:
+            service.close()
+        except Exception:  # the service is gone from the driver all the same; carry on with the others
+            _LOGGER.exception("%s: taking %s off D-Bus failed", label, service.name)
+            return
+        _LOGGER.info("%s: took %s off D-Bus", label, service.name)
+
+
+def _label(settings: RelayConfig) -> str:
+    return f"Relay {settings.index} at {settings.address}"
+
+
+def _groups(groups: Groups) -> str:
+    """ "groups 1 (channels 1, 2, 3) and 2 (channel 4)" """
+    parts = [f"{number} ({channel_list(channels)})" for number, channels in groups.items()]
+    if len(parts) == 1:
+        return f"group {parts[0]}"
+    return f"groups {', '.join(parts[:-1])} and {parts[-1]}"
