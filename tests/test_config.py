@@ -41,6 +41,12 @@ def test_a_full_configuration(tmp_path: Path) -> None:
         address = 192.168.1.50
         position = input
 
+        [relay 3]
+        address = 192.168.1.52
+        position = output
+        phases = L1 L2 L3 L1
+        loads = Groups
+
         [hanblue 1]
         name = Main meter
         address = 192.168.1.60
@@ -50,6 +56,7 @@ def test_a_full_configuration(tmp_path: Path) -> None:
             RelayConfig(index=1, address="192.168.1.50", position=1),  # in index order, with the defaults
             RelayConfig(index=2, address="192.168.1.51", position=0, name="Plant room", port=8443, https=True,
                         passcode="12345678", ca_cert=str(ca), verify=False, phases=(1, 2, 3, 1), channels=(1, 4)),
+            RelayConfig(index=3, address="192.168.1.52", position=0, phases=(1, 2, 3, 1), loads="groups"),
         ),
         hanblues=(HANblueConfig(index=1, address="192.168.1.60", name="Main meter"),),
         relay_interval=10.0,
@@ -60,6 +67,15 @@ def test_a_full_configuration(tmp_path: Path) -> None:
 def test_https(tmp_path: Path) -> None:
     for text, https in (("auto", None), ("on", True), ("off", False), ("OFF", False)):
         assert load_config(write(tmp_path, f"{RELAY}https = {text}\n")).relays[0].https is https
+
+
+def test_loads(tmp_path: Path) -> None:
+    """An AC load for each channel by default, as before relay groups; channels only go with that."""
+    assert load_config(write(tmp_path, RELAY)).relays[0].loads == "channels"
+    relay = load_config(write(tmp_path, f"{RELAY}loads = channels\nchannels = 2 3\n")).relays[0]
+    assert (relay.loads, relay.channels) == ("channels", (2, 3))
+    relay = load_config(write(tmp_path, f"{RELAY}loads = groups\nchannels =\n")).relays[0]  # an empty channels
+    assert (relay.loads, relay.channels) == ("groups", (1, 2, 3, 4))
 
 
 @pytest.mark.parametrize(
@@ -73,6 +89,8 @@ def test_https(tmp_path: Path) -> None:
         (f"{RELAY}channels = 1 5\n", "channels must list channel numbers from 1 to 4, each once"),
         (f"{RELAY}channels = 2 2\n", "channels must list channel numbers from 1 to 4, each once"),
         (f"{RELAY}channels = ,1\n", "channels must list channel numbers from 1 to 4, each once"),
+        (f"{RELAY}loads = phases\n", "loads must be channels or groups, not 'phases'"),
+        (f"{RELAY}loads = groups\nchannels = 1 2\n", "[relay 1]: channels can't be combined with loads = groups"),
         ("[relay 0]\naddress = a\nposition = input\n", "N must be from 1 to 65535"),
         ("[relay 70000]\naddress = a\nposition = input\n", "N must be from 1 to 65535"),
         (f"{RELAY}[relay 01]\naddress = b\nposition = input\n", "[relay 01]: another [relay N] section has the same N"),
