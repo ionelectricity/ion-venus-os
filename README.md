@@ -42,7 +42,7 @@ With `loads = channels`, the groups change nothing: each channel you publish sta
 
 Venus OS uses one grid meter: the one with the lowest device instance. The driver asks for instances from 50 up, above the ones Victron's own energy meters get. So where a Victron energy meter already measures the grid, Venus OS keeps using it, and the HANblue shows as a second grid meter with the utility meter's own counters.
 
-Where the HANblue is the only grid meter, Venus OS uses it for its overview and for VRM, and ESS steers the inverter by its power. The HANblue reads the utility meter every 15 seconds by default, and at most every 10. ESS would then see a change in consumption up to that long after it happens. Where ESS has to follow consumption closely, keep a Victron energy meter as the grid meter.
+Where the HANblue is the only grid meter, Venus OS uses it for its overview and for VRM, and ESS steers the inverter by its power. The HANblue reads the utility meter every 60 seconds unless it was set otherwise, and at most every 10 seconds; the driver reads the HANblue every 15 seconds by default (`hanblue_interval`). ESS would then see a change in consumption up to a meter reading plus a driver reading after it happens. Where ESS has to follow consumption closely, keep a Victron energy meter as the grid meter.
 
 ## Requirements
 
