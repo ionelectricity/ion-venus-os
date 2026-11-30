@@ -66,7 +66,7 @@ class Service:
             self._service = service
             service.register()  # raises when another program has the name
         except BaseException:
-            self._bus.close()  # the service's own connection, which nothing else will close
+            _close(self._bus)  # the service's own connection, which nothing else will close
             raise
 
     def update(self, values: Values, connected: bool) -> None:
@@ -83,7 +83,16 @@ class Service:
     def close(self) -> None:
         """Take the service off D-Bus now, rather than whenever Python collects it, as vedbus.py describes."""
         self._service.__del__()
-        self._bus.close()
+        _close(self._bus)
+
+
+def _close(bus: Any) -> None:
+    """Close a service's connection without ending the driver. libdbus ends the process when a connection that
+    dbus.SystemBus or dbus.SessionBus opened is disconnected, and closing it counts once GLib's main loop sees it:
+    velib's settings items keep the connection object alive for that. Without this, the driver would exit with
+    status 1 when a regroup takes a group's service off D-Bus, or when another program has a service's name."""
+    bus.set_exit_on_disconnect(False)
+    bus.close()
 
 
 def device_instance(bus: Any, unique: str, device_class: str) -> int:
