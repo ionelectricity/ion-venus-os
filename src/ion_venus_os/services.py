@@ -1,14 +1,14 @@
 """The D-Bus services the driver publishes, one for each thing Venus OS shows.
 
-A HANblue is a grid meter, com.victronenergy.grid.ion_hanblue_<N>. A relay with four single-phase channels is one AC
-load for each channel it publishes, com.victronenergy.acload.ion_relay_<N>_<channel>, and a three-phase relay is one
-AC load on three phases, com.victronenergy.acload.ion_relay_<N>. N is the number in the device's section of the
-configuration.
+A HANblue is a grid meter, com.victronenergy.grid.ion_hanblue_<N>. A relay is AC loads: with loads = channels, one for
+each channel it publishes, com.victronenergy.acload.ion_relay_<N>_<channel>; with loads = groups, one for each relay
+group, com.victronenergy.acload.ion_relay_<N>_group_<G>. N is the number in the device's section of the configuration.
 
 Each service is a VeDbusService from Victron's velib_python, on a D-Bus connection of its own: a connection can export
 only one object at each path, and every service has "/". The driver makes a service once it knows who the device is,
 because the device's serial number or device ID keys its device instance in Venus OS's settings. The service gets
-all its paths then, and afterwards only their values change.
+all its paths then, and afterwards only their values change; when a relay group's channels change, the driver makes
+the group's service again.
 """
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from collections.abc import Callable
 from typing import Any
 
 import dbus
-from ion_lan import HANblueInfo, MeterReading, RelayInfo, RelayReading, RelayVariant
+from ion_lan import HANblueInfo, MeterReading, RelayInfo, RelayReading
 from settingsdevice import SettingsDevice
 from vedbus import VeDbusService
 
 from . import __version__
 from .config import HANblueConfig, RelayConfig
-from .paths import Values, channel_values, grid_values, text, three_phase_values
+from .paths import Values, channel_values, grid_values, group_values, text
 
 PRODUCT_ID = 0xFFFF  # Victron's product list has no iON products
 PREFERRED_INSTANCE = 50  # localsettings gives the next free instance when another device of the class has this one
@@ -105,29 +105,57 @@ def grid_service(settings: HANblueConfig, info: HANblueInfo, reading: MeterReadi
     )
 
 
-def load_services(settings: RelayConfig, info: RelayInfo, reading: RelayReading | None,
+def channel_loads(settings: RelayConfig, info: RelayInfo, reading: RelayReading | None,
                   connect: Callable[[], Any] = new_connection) -> list[Service]:
-    """A relay, as AC loads: one for each channel it publishes, or one for a three-phase relay."""
-    name = f"com.victronenergy.acload.ion_relay_{settings.index}"
-    unique = f"ion_relay_{_identifier(info.serial_number)}"
-    title = settings.name or f"iON Smart Relay {settings.index}"
-    common: dict[str, Any] = {
-        "device_class": "acload", "product": "iON Smart Relay", "address": settings.address,
-        "serial": info.serial_number, "firmware": info.firmware_version, "connect": connect,
-    }
-    # /IsGenericEnergyMeter: an energy meter measures the load, rather than the load reporting itself.
-    fixed: dict[str, Any] = {"/Position": settings.position, "/IsGenericEnergyMeter": 1}
-    if info.variant is RelayVariant.THREE_PHASE:
-        return [Service(name=name, unique=unique, custom_name=title, values=three_phase_values(reading), fixed=fixed,
-                        **common)]
+    """A relay with loads = channels: an AC load for each channel it publishes, on that channel's phase."""
+    name, unique, title, common = _relay(settings, info, connect)
     return [
         Service(
             name=f"{name}_{channel}", unique=f"{unique}_{channel}", custom_name=f"{title}, channel {channel}",
             values=channel_values(reading, channel, settings.phases[channel - 1]),
-            fixed={**fixed, "/PhaseSetting": settings.phases[channel - 1]}, **common,
+            fixed=_load_paths(settings, (channel,)), **common,
         )
         for channel in settings.channels
     ]
+
+
+def group_load(settings: RelayConfig, info: RelayInfo, group: int, channels: tuple[int, ...],
+               reading: RelayReading | None, connect: Callable[[], Any] = new_connection) -> Service:
+    """One relay group of a relay with loads = groups, as an AC load with all of the group's `channels`. Its device
+    instance is kept for the relay's serial number and the group's number, whatever channels the group has."""
+    name, unique, title, common = _relay(settings, info, connect)
+    return Service(
+        name=f"{name}_group_{group}", unique=f"{unique}_group_{group}",
+        custom_name=f"{title}, group {group}: {channel_list(channels)}",
+        values=group_values(reading, channels, settings.phases), fixed=_load_paths(settings, channels), **common,
+    )
+
+
+def channel_list(channels: tuple[int, ...]) -> str:
+    """ "channel 4" or "channels 1, 2, 3" """
+    return f"channel{'s' if len(channels) > 1 else ''} {', '.join(str(channel) for channel in channels)}"
+
+
+def _relay(settings: RelayConfig, info: RelayInfo, connect: Callable[[], Any]) -> tuple[str, str, str, dict[str, Any]]:
+    """What a relay's AC loads share: the start of their service names and of their settings keys, the relay's
+    name, and the arguments of Service that are the same for each of them."""
+    common: dict[str, Any] = {
+        "device_class": "acload", "product": "iON Smart Relay", "address": settings.address,
+        "serial": info.serial_number, "firmware": info.firmware_version or None, "connect": connect,
+    }
+    return (f"com.victronenergy.acload.ion_relay_{settings.index}", f"ion_relay_{_identifier(info.serial_number)}",
+            settings.name or f"iON Smart Relay {settings.index}", common)
+
+
+def _load_paths(settings: RelayConfig, channels: tuple[int, ...]) -> dict[str, Any]:
+    """The fixed paths of a load on `channels`. /PhaseSetting, the phase a single-phase load is on, only for a load
+    whose channels are all on one phase. /IsGenericEnergyMeter: an energy meter measures the load, rather than the
+    load reporting itself."""
+    fixed: dict[str, Any] = {"/Position": settings.position, "/IsGenericEnergyMeter": 1}
+    phases = {settings.phases[channel - 1] for channel in channels}
+    if len(phases) == 1:
+        fixed["/PhaseSetting"] = phases.pop()
+    return fixed
 
 
 def _identifier(text: str) -> str:
