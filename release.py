@@ -63,7 +63,7 @@ def build(ion_lan: str, out: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the folder and the archive that go on a GX device.")
     parser.add_argument(
-        "--ion-lan", default="ion-lan>=0.1,<0.2",
+        "--ion-lan", default="ion-lan>=0.2,<0.3",
         help="where pip gets ion-lan: a version on PyPI, or the python folder of the ion-lan repository",
     )
     parser.add_argument("--out", type=Path, default=ROOT / "dist", help="the folder to build in (default: dist)")
