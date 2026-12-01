@@ -10,6 +10,7 @@
     passcode = 12345678
     position = input
     phases = L1 L2 L3 L1
+    loads = groups
 
     [hanblue 1]
     name = Main meter
@@ -31,6 +32,7 @@ RELAY_MIN_INTERVAL = 3.0  # the relay refreshes its measurements every 3 seconds
 HANBLUE_MIN_INTERVAL = 10.0  # the HANblue reads the meter at most every 10 seconds
 CHANNELS = (1, 2, 3, 4)
 POSITIONS = {"output": 0, "input": 1}  # as Venus OS writes /Position: 0 the AC output, 1 the AC input
+LOADS = ("channels", "groups")  # an AC load for each channel, or one for each relay group
 
 
 class ConfigError(ValueError):
@@ -50,8 +52,9 @@ class RelayConfig:
     verify: bool = True
     client_cert: str | None = None
     client_key: str | None = None
-    phases: tuple[int, ...] = (1, 1, 1, 1)  # the phase of each channel, on a relay with four single-phase channels
-    channels: tuple[int, ...] = CHANNELS  # the channels to publish, on such a relay
+    phases: tuple[int, ...] = (1, 1, 1, 1)  # the phase of each of the four channels: 1 to 3 for L1 to L3
+    channels: tuple[int, ...] = CHANNELS  # with loads = channels: the channels to publish
+    loads: str = "channels"  # "channels": an AC load for each channel; "groups": one for each relay group
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,7 @@ class Config:
 _SECTION = re.compile(r"(relay|hanblue) ([0-9]+)")
 _INTERVALS = {"relay_interval": RELAY_MIN_INTERVAL, "hanblue_interval": HANBLUE_MIN_INTERVAL}
 _RELAY_KEYS = {"name", "address", "port", "https", "passcode", "ca_cert", "verify", "client_cert", "client_key"}
-_RELAY_KEYS |= {"position", "phases", "channels"}
+_RELAY_KEYS |= {"position", "phases", "channels", "loads"}
 _HANBLUE_KEYS = {"name", "address", "port"}
 _HTTPS = {"auto": None, "on": True, "off": False}
 _PHASES = {"l1": 1, "l2": 2, "l3": 3, "1": 1, "2": 2, "3": 3}
@@ -138,13 +141,27 @@ def _relay(where: str, options: configparser.SectionProxy, index: int, name: str
         verify = options.getboolean("verify", fallback=True)
     except ValueError as exc:
         raise ConfigError(f"{where}: verify must be yes or no.") from exc
+    loads = _loads(where, options)
     return RelayConfig(
         index=index, address=address, position=_position(where, options), name=name, port=_port(where, options),
         https=_HTTPS[https], passcode=options.get("passcode", "").strip() or None,
         ca_cert=_file(where, options, "ca_cert"), verify=verify, client_cert=_file(where, options, "client_cert"),
         client_key=_file(where, options, "client_key"), phases=_phases(where, options),
-        channels=_channels(where, options),
+        channels=_channels(where, options), loads=loads,
     )
+
+
+def _loads(where: str, options: configparser.SectionProxy) -> str:
+    """What Venus OS shows: an AC load for each channel, or one for each relay group with all of its channels."""
+    text = options.get("loads", "").strip().lower() or LOADS[0]
+    if text not in LOADS:
+        raise ConfigError(f"{where}: loads must be channels or groups, not {text!r}.")
+    if text == "groups" and options.get("channels", "").strip():
+        raise ConfigError(
+            f"{where}: channels can't be combined with loads = groups, whose loads show every channel of their "
+            "relay group. Leave channels out, or write loads = channels."
+        )
+    return text
 
 
 def _position(where: str, options: configparser.SectionProxy) -> int:

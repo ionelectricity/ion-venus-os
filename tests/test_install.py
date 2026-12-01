@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from ion_venus_os import __version__
+
 from .conftest import SIMULATOR
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -40,9 +42,11 @@ def test_the_bundle_holds_what_the_device_needs(bundle: Path) -> None:
         assert os.stat(bundle / name).st_mode & stat.S_IXUSR, f"{name} isn't executable"
     assert not (bundle / "lib" / "bin").exists() and not list(bundle.rglob("__pycache__"))
     assert not (bundle / "tests").exists()  # Victron's localsettings is for the tests only
-    with tarfile.open(bundle.parent / "ion-venus-os-0.1.0.tar.gz") as archive:
+    with tarfile.open(bundle.parent / f"ion-venus-os-{__version__}.tar.gz") as archive:  # named for the version
         names = archive.getnames()
     assert "ion-venus-os/service/run" in names and all(name.startswith("ion-venus-os") for name in names)
+    built = (bundle / "BUILD").read_text(encoding="utf-8").splitlines()
+    assert built[0].startswith(f"ion-venus-os {__version__}, built with Python ") and "ion_lan-0.2.0" in built
 
 
 def test_it_needs_nothing_but_python(bundle: Path) -> None:

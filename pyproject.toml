@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ion-venus-os"
-version = "0.1.0"
+version = "0.2.0"
 description = "A Venus OS driver that puts the iON Smart Relay and the HANblue on Victron's D-Bus"
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
-dependencies = ["ion-lan>=0.1,<0.2"]
+dependencies = ["ion-lan>=0.2,<0.3"]
 # The tests also need dbus-python, PyGObject and dbus-daemon, which Venus OS ships and Linux distributions package.
 # lxml and psutil are for Victron's localsettings, which the tests run.
 optional-dependencies = { test = ["pytest>=7", "lxml>=5", "psutil>=5"] }

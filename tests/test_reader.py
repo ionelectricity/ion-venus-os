@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ion_lan import RelayVariant
 
 from ion_venus_os.config import Config, HANblueConfig, RelayConfig
 from ion_venus_os.reader import Reader
@@ -53,18 +52,20 @@ def warnings_from_the_driver(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name.startswith("ion_venus_os") and r.levelname == "WARNING"]
 
 
-def test_relays_and_a_hanblue(relay: Simulator, three_phase_relay: Simulator, hanblue: Simulator) -> None:
-    with reading(relay_settings(relay.port, 1), relay_settings(three_phase_relay.port, 2),
+def test_relays_and_a_hanblue(relay: Simulator, grouped_relay: Simulator, hanblue: Simulator) -> None:
+    with reading(relay_settings(relay.port, 1), relay_settings(grouped_relay.port, 2, loads="groups"),
                  hanblues=(hanblue_settings(hanblue.port),)) as reader:
         wait_for(lambda: all(state.reachable for state in (*reader.snapshot().relays.values(),
                                                            *reader.snapshot().meters.values())))
         snapshot = reader.snapshot()
-        four, three, meter = snapshot.relays[1], snapshot.relays[2], snapshot.meters[1]
-        assert four.info is not None and four.reading is not None
-        assert (four.info.serial_number, four.info.variant) == ("SIM00001", RelayVariant.FOUR_SINGLE_PHASE)
-        assert 220 < four.reading.channels[0].voltage < 240
-        assert four.reading.channels[1].active_power < 0  # the simulated inverter on channel 2 exports
-        assert three.info is not None and three.info.variant is RelayVariant.THREE_PHASE
+        single, grouped, meter = snapshot.relays[1], snapshot.relays[2], snapshot.meters[1]
+        assert single.info is not None and single.reading is not None
+        assert (single.info.serial_number, single.info.firmware_version) == ("SIM00001", "2.3.0")
+        assert 220 < single.reading.channels[0].voltage < 240
+        assert single.reading.channels[1].active_power < 0  # the simulated inverter on channel 2 exports
+        assert [channel.group for channel in single.reading.channels] == [1, 2, 3, 4]  # a group each
+        assert grouped.reading is not None
+        assert [(group.group, group.channels) for group in grouped.reading.groups] == [(1, (1, 2, 3)), (2, (4,))]
         assert meter.info is not None and meter.info.device_id == "sim-hanblue-0001"
         assert meter.reading is not None and meter.reading.energy_imported > 4_000_000  # Wh
         assert meter.phases == (1, 2, 3)
@@ -96,6 +97,23 @@ def test_a_refused_passcode_then_the_right_one(locked_relay: Simulator, caplog: 
         wait_for(lambda: reader.snapshot().relays[1].reading is not None)
     label = "Relay 1 (Relay 1) at 127.0.0.1"
     assert warnings_from_the_driver(caplog) == [f"{label}: The device refused the passcode."]  # once, not each time
+    assert f"{label}: answers again" in caplog.messages
+
+
+def test_a_relay_that_is_still_starting(relay: Simulator, caplog: pytest.LogCaptureFixture) -> None:
+    """A relay that powered up again answers 503 for a few seconds: no reading then, as when it doesn't answer, and
+    one warning for however many readings fail."""
+    caplog.set_level(logging.INFO, logger="ion_venus_os")
+    with reading(relay_settings(relay.port)) as reader:
+        wait_for(lambda: reader.snapshot().relays[1].reachable is True)
+        relay.control({"not_ready": 9})  # ion-lan asks again 3 times in 3.5 s, so the reader fails twice or more
+        wait_for(lambda: reader.snapshot().relays[1].reachable is False)
+        state = reader.snapshot().relays[1]
+        assert state.reading is None and state.info is not None
+        wait_for(lambda: reader.snapshot().relays[1].reading is not None, timeout=30)
+    label = "Relay 1 (Relay 1) at 127.0.0.1"
+    starting = f"{label}: The relay is still starting, and has no readings until it has read its relays."
+    assert warnings_from_the_driver(caplog) == [starting]
     assert f"{label}: answers again" in caplog.messages
 
 

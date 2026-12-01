@@ -3,6 +3,10 @@
 A thread runs one asyncio loop with ion-lan's async clients. It reads each relay every relay_interval seconds and each
 HANblue every hanblue_interval seconds, and after each reading it publishes a new Snapshot. The main thread, which runs
 GLib's main loop and answers D-Bus, copies the latest snapshot into the services.
+
+A device that can't be read has no reading until it can, so that Venus OS shows "---" rather than old values. That
+includes a relay that is still starting, which answers 503 (ion-lan's DeviceNotReadyError) for a few seconds after it
+powers up. Each problem is logged once, and again only when it changes.
 """
 
 from __future__ import annotations
@@ -14,12 +18,13 @@ from collections.abc import Awaitable, Iterable
 from dataclasses import replace
 from typing import Union
 
-from ion_lan import AsyncHANblue, AsyncSmartRelay, IonLanError
+from ion_lan import AsyncHANblue, AsyncSmartRelay, DeviceNotReadyError, IonLanError
 
 from .config import Config, HANblueConfig, RelayConfig
 from .state import MeterState, RelayState, Snapshot
 
 _LOGGER = logging.getLogger(__name__)
+_STARTING = "The relay is still starting, and has no readings until it has read its relays."
 
 Client = Union[AsyncSmartRelay, AsyncHANblue]
 
@@ -126,7 +131,7 @@ class Reader:
                     state = replace(state, info=await relay.info())
                     refresh_info = False
                 reading = await relay.read()
-            except IonLanError as exc:
+            except IonLanError as exc:  # DeviceNotReadyError too: for this cycle, as if the relay didn't answer
                 self._relays[settings.index] = replace(state, reachable=False, reading=None)
                 self._report(label, exc)
                 refresh_info = True  # it may come back with other firmware, or be another relay
@@ -164,9 +169,10 @@ class Reader:
                 del self._problems[label]
                 _LOGGER.info("%s: answers again", label)
             return
-        if str(error) != last:
-            self._problems[label] = str(error)
-            _LOGGER.warning("%s: %s", label, error)
+        message = _STARTING if isinstance(error, DeviceNotReadyError) else str(error)
+        if message != last:
+            self._problems[label] = message
+            _LOGGER.warning("%s: %s", label, message)
 
 
 def _label(kind: str, settings: RelayConfig | HANblueConfig) -> str:
