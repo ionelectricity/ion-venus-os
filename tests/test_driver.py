@@ -17,8 +17,8 @@ from ion_venus_os.config import Config, RelayConfig
 from .conftest import Simulator
 from .test_services import items, phases_present
 
-GROUP = "com.victronenergy.acload.ion_relay_1_group_{}"
-PHASES = (1, 2, 3, 1)  # L1, L2, L3 and L1 for channels 1 to 4
+GROUP = "com.victronenergy.acload.ion_relay_1_group{}"
+PHASES = {"channel1": 1, "channel2": 2, "channel3": 3, "channel4": 1}  # L1, L2, L3 and L1
 
 
 def relay(simulator: Simulator, **settings: Any) -> RelayConfig:
@@ -72,20 +72,20 @@ def test_the_loads_follow_the_relay_groups(
     with running(connect, relay(grouped_relay, loads="groups")) as driver:
         until(driver, lambda: loads(reader) == [GROUP.format(1), GROUP.format(2)])
         first, second = items(reader, GROUP.format(1)), items(reader, GROUP.format(2))
-        assert first["/CustomName"][0] == "Workshop, group 1: channels 1, 2, 3"
+        assert first["/CustomName"][0] == "Workshop, group1: channel1, channel2, channel3"
         assert phases_present(first) == ["L1", "L2", "L3"] and "/PhaseSetting" not in first  # three-phase
         assert first["/Ac/Power"][0] == sum(first[f"/Ac/L{n}/Power"][0] for n in (1, 2, 3))
-        assert first["/Ac/L2/Power"][0] < 0  # the simulated inverter on channel 2 exports
-        assert second["/CustomName"][0] == "Workshop, group 2: channel 4"
+        assert first["/Ac/L2/Power"][0] < 0  # the simulated inverter on channel2 exports
+        assert second["/CustomName"][0] == "Workshop, group2: channel4"
         assert phases_present(second) == ["L1"] and second["/PhaseSetting"][0] == 1
         assert (first["/DeviceInstance"][0], second["/DeviceInstance"][0]) == (50, 51)
 
         grouped_relay.control({"groups": [1, 2, 2, 3]})  # an installer regroups the channels
         until(driver, lambda: loads(reader) == [GROUP.format(n) for n in (1, 2, 3)]
-              and items(reader, GROUP.format(1))["/CustomName"][0] == "Workshop, group 1: channel 1")
+              and items(reader, GROUP.format(1))["/CustomName"][0] == "Workshop, group1: channel1")
         found = {n: items(reader, GROUP.format(n)) for n in (1, 2, 3)}
-        assert [found[n]["/CustomName"][0] for n in (2, 3)] == ["Workshop, group 2: channels 2, 3",
-                                                                "Workshop, group 3: channel 4"]
+        assert [found[n]["/CustomName"][0] for n in (2, 3)] == ["Workshop, group2: channel2, channel3",
+                                                                "Workshop, group3: channel4"]
         assert [phases_present(found[n]) for n in (1, 2, 3)] == [["L1"], ["L2", "L3"], ["L1"]]
         assert [found[n].get("/PhaseSetting", (None,))[0] for n in (1, 2, 3)] == [1, None, 1]
         assert [found[n]["/DeviceInstance"][0] for n in (1, 2, 3)] == [50, 51, 52]  # each group keeps its own
@@ -93,21 +93,21 @@ def test_the_loads_follow_the_relay_groups(
         grouped_relay.control({"groups": [1, 1, 1, 1]})
         until(driver, lambda: loads(reader) == [GROUP.format(1)])
         until(driver, lambda: items(reader, GROUP.format(1))["/CustomName"][0]
-              == "Workshop, group 1: channels 1, 2, 3, 4")
+              == "Workshop, group1: channel1, channel2, channel3, channel4")
         only = items(reader, GROUP.format(1))
         assert phases_present(only) == ["L1", "L2", "L3"] and only["/DeviceInstance"][0] == 50
         for _ in range(10):  # more readings of the same groups change nothing
             driver.tick()
             time.sleep(0.1)
     assert messages(caplog, "the relay groups changed") == [
-        "Relay 1 at 127.0.0.1: the relay groups changed from groups 1 (channels 1, 2, 3) and 2 (channel 4) to "
-        "groups 1 (channel 1), 2 (channels 2, 3) and 3 (channel 4)",
-        "Relay 1 at 127.0.0.1: the relay groups changed from groups 1 (channel 1), 2 (channels 2, 3) and "
-        "3 (channel 4) to group 1 (channels 1, 2, 3, 4)",
+        "Relay 1 at 127.0.0.1: the relay groups changed from group1 (channel1, channel2, channel3) and "
+        "group2 (channel4) to group1 (channel1), group2 (channel2, channel3) and group3 (channel4)",
+        "Relay 1 at 127.0.0.1: the relay groups changed from group1 (channel1), group2 (channel2, channel3) and "
+        "group3 (channel4) to group1 (channel1, channel2, channel3, channel4)",
     ]
-    assert len(messages(caplog, "published as")) == 6  # group 1 three times, group 2 twice, group 3 once
+    assert len(messages(caplog, "published as")) == 6  # group1 three times, group2 twice, group3 once
     assert messages(caplog, f"took {GROUP.format(3)} off D-Bus") == [
-        f"Relay 1 at 127.0.0.1, group 3 (channel 4): took {GROUP.format(3)} off D-Bus"
+        f"Relay 1 at 127.0.0.1, group3 (channel4): took {GROUP.format(3)} off D-Bus"
     ]
     assert loads(reader) == []  # the driver stopped
 
@@ -163,14 +163,16 @@ def test_a_group_that_cant_be_published_is_news_again_after_a_regroup(
         snapshot: Callable[[], Snapshot]
 
     driver.reader = Reader()  # type: ignore[assignment]
-    for groups in ((1, 1, 1, 2), (1, 1, 1, 2), (1, 1, 2, 2), (1, 1, 2, 2)):
+    three_and_one, two_and_two = ("group1",) * 3 + ("group2",), ("group1",) * 2 + ("group2",) * 2
+    for groups in (three_and_one, three_and_one, two_and_two, two_and_two):
         state = RelayState(reachable=True, info=relay_info(), reading=four_channel_reading(groups=groups))
         driver.reader.snapshot = lambda state=state: Snapshot(relays={1: state})  # type: ignore[misc]
         driver.tick()
         driver.tick()
     assert messages(caplog, "can't publish") == [
-        f"Relay 1 at 127.0.0.1, group {number}: can't publish it on D-Bus: the name is taken"
-        for number in ("1 (channels 1, 2, 3)", "2 (channel 4)", "1 (channels 1, 2)", "2 (channels 3, 4)")
+        f"Relay 1 at 127.0.0.1, {group}: can't publish it on D-Bus: the name is taken"
+        for group in ("group1 (channel1, channel2, channel3)", "group2 (channel4)", "group1 (channel1, channel2)",
+                      "group2 (channel3, channel4)")
     ]
 
 
@@ -179,15 +181,16 @@ def test_channel_loads_stay_as_they_are_when_the_groups_change(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, logger="ion_venus_os")
-    names = ["com.victronenergy.acload.ion_relay_1_1", "com.victronenergy.acload.ion_relay_1_2"]
-    with running(connect, relay(grouped_relay, channels=(1, 2))) as driver:
+    names = ["com.victronenergy.acload.ion_relay_1_channel1", "com.victronenergy.acload.ion_relay_1_channel2"]
+    with running(connect, relay(grouped_relay, channels=("channel1", "channel2"))) as driver:
         until(driver, lambda: loads(reader) == names and items(reader, names[1])["/Connected"][0] == 1)
         before = {name: items(reader, name) for name in names}
         grouped_relay.control({"groups": [1, 2, 2, 3]})
 
         def regrouped() -> bool:
             state = driver.reader.snapshot().relays[1]
-            return state.reading is not None and [c.group for c in state.reading.channels] == [1, 2, 2, 3]
+            groups = ["group1", "group2", "group2", "group3"]
+            return state.reading is not None and [c.group for c in state.reading.channels.values()] == groups
 
         until(driver, regrouped)
         driver.tick()

@@ -29,7 +29,7 @@ _LOGGER = logging.getLogger("ion_venus_os")
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="ion-venus-os", description="Publish iON Smart Relays and HANblues on Venus OS's D-Bus."
+        prog="ion-venus-os", description="Publish iON Circuits relays and HANblue® meter readers on Venus OS's D-Bus."
     )
     parser.add_argument("config", help="the configuration file, with [driver], [relay N] and [hanblue N] sections")
     parser.add_argument(
@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.error("%s", exc)
         return EXIT_CONFIG
     if args.check:
-        devices = f"{_count(len(config.relays), 'relay')} and {_count(len(config.hanblues), 'HANblue')}"
+        devices = f"{_count(len(config.relays), 'relay')} and {_hanblues(len(config.hanblues))}"
         print(f"{args.config}: the configuration is good, with {devices}.")
         return 0
 
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     driver.start()
     GLib.timeout_add(UPDATE_INTERVAL, driver.tick)
     _LOGGER.info("ion-venus-os %s started for %s and %s", __version__, _count(len(config.relays), "relay"),
-                 _count(len(config.hanblues), "HANblue"))
+                 _hanblues(len(config.hanblues)))
     try:
         loop.run()
     finally:
@@ -96,6 +96,11 @@ def _signal_adder(glib: Any) -> Any:
 
 def _count(number: int, thing: str) -> str:
     return f"{number} {thing}" if number == 1 else f"{number} {thing}s"
+
+
+def _hanblues(number: int) -> str:
+    """ "1 HANblue®" or "2 HANblue® meter readers": a registered name takes no plural s."""
+    return f"{number} HANblue®" if number == 1 else f"{number} HANblue® meter readers"
 
 
 if __name__ == "__main__":

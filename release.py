@@ -2,7 +2,7 @@
 """Build the folder and the archive that go on a GX device: the driver with everything it needs, except Python,
 dbus-python and PyGObject, which Venus OS ships.
 
-    python3 release.py --ion-lan ../ion-lan/python
+    python3 release.py --ion-lan ../ion-lan-python
 
 pip picks the dependencies for the Python that runs it, so run it with the Python version Venus OS has. The result is
 dist/ion-venus-os/ and dist/ion-venus-os-<version>.tar.gz, which unpacks to /data/ion-venus-os on the GX device.
@@ -63,8 +63,8 @@ def build(ion_lan: str, out: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the folder and the archive that go on a GX device.")
     parser.add_argument(
-        "--ion-lan", default="ion-lan>=0.2,<0.3",
-        help="where pip gets ion-lan: a version on PyPI, or the python folder of the ion-lan repository",
+        "--ion-lan", default="ion-lan>=0.3,<0.4",
+        help="where pip gets ion-lan: a version on PyPI, or a clone of the ion-lan-python repository",
     )
     parser.add_argument("--out", type=Path, default=ROOT / "dist", help="the folder to build in (default: dist)")
     args = parser.parse_args()

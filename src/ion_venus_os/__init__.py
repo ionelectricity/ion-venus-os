@@ -1,3 +1,4 @@
-"""A Venus OS driver for the iON Smart Relay and the HANblue: their readings on Victron's D-Bus."""
+"""A Venus OS driver for iON Circuits (the iON 4-Circuit Smart Relay) and the HANblue®: their readings on Victron's
+D-Bus."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

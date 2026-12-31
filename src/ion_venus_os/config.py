@@ -9,7 +9,7 @@
     address = 192.168.1.50
     passcode = 12345678
     position = input
-    phases = L1 L2 L3 L1
+    phases = channel1:L1 channel2:L2 channel3:L3 channel4:L1
     loads = groups
 
     [hanblue 1]
@@ -17,7 +17,8 @@
     address = 192.168.1.60
 
 N in [relay N] and [hanblue N] is part of the device's D-Bus service name, so a device keeps its service when others
-are added or removed. The README describes every option.
+are added or removed. Channels are named by id, channel1 to channel4, never numbered (ion-lan#7). The README describes
+every option.
 """
 
 from __future__ import annotations
@@ -26,11 +27,14 @@ import configparser
 import math
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+
+from ion_lan import Channel, IdMapping
 
 RELAY_MIN_INTERVAL = 3.0  # the relay refreshes its measurements every 3 seconds
 HANBLUE_MIN_INTERVAL = 10.0  # the HANblue reads the meter at most every 10 seconds
-CHANNELS = (1, 2, 3, 4)
+CHANNELS = tuple(Channel)  # channel1 to channel4
 POSITIONS = {"output": 0, "input": 1}  # as Venus OS writes /Position: 0 the AC output, 1 the AC input
 LOADS = ("channels", "groups")  # an AC load for each channel, or one for each relay group
 
@@ -52,9 +56,16 @@ class RelayConfig:
     verify: bool = True
     client_cert: str | None = None
     client_key: str | None = None
-    phases: tuple[int, ...] = (1, 1, 1, 1)  # the phase of each of the four channels: 1 to 3 for L1 to L3
-    channels: tuple[int, ...] = CHANNELS  # with loads = channels: the channels to publish
+    phases: Mapping[Channel, int] = IdMapping((channel, 1) for channel in CHANNELS)  # by channel: 1 to 3, L1 to L3
+    channels: tuple[Channel, ...] = CHANNELS  # with loads = channels: the channels to publish
     loads: str = "channels"  # "channels": an AC load for each channel; "groups": one for each relay group
+
+    def __post_init__(self) -> None:  # ids as given, as strings or members; a number raises ChannelError
+        phases = IdMapping((Channel(channel), phase) for channel, phase in self.phases.items())
+        if set(phases) != set(CHANNELS):
+            raise ValueError(f"phases must give the phase of each of the four channels, not of {', '.join(phases)}")
+        object.__setattr__(self, "phases", phases)
+        object.__setattr__(self, "channels", tuple(Channel(channel) for channel in self.channels))
 
 
 @dataclass(frozen=True)
@@ -81,6 +92,9 @@ _HANBLUE_KEYS = {"name", "address", "port"}
 _HTTPS = {"auto": None, "on": True, "off": False}
 _PHASES = {"l1": 1, "l2": 2, "l3": 3, "1": 1, "2": 2, "3": 3}
 _LIST = re.compile(r"[\s,]+")  # the separators in a list of phases or channels
+_PAIR = re.compile(r"\s*:\s*")  # between a channel and its phase, as in channel1:L1
+_IDS = {channel.value: channel for channel in CHANNELS}  # "channel1": Channel.CHANNEL1
+_NUMBERED = re.compile(r"(?:channel[\s_-]*)?([1-4])")  # 2, channel_2 or channel 2: a number where an id belongs
 
 
 def load_config(path: str) -> Config:
@@ -177,30 +191,43 @@ def _position(where: str, options: configparser.SectionProxy) -> int:
     return POSITIONS[text]
 
 
-def _phases(where: str, options: configparser.SectionProxy) -> tuple[int, ...]:
+def _phases(where: str, options: configparser.SectionProxy) -> IdMapping[Channel, int]:
+    """The phase of each channel, by channel id: phases = channel1:L1 channel2:L2 channel3:L3 channel4:L1."""
     text = options.get("phases", "").strip()
     if not text:
-        return (1,) * len(CHANNELS)
-    words = _LIST.split(text)
-    if len(words) != len(CHANNELS) or any(word.lower() not in _PHASES for word in words):
+        return IdMapping((channel, 1) for channel in CHANNELS)
+    words = _LIST.split(_PAIR.sub(":", text))
+    pairs = [word.lower().partition(":") for word in words]
+    found = {_IDS[channel]: _PHASES[phase] for channel, colon, phase in pairs
+             if colon and channel in _IDS and phase in _PHASES}
+    if len(found) == len(words) == len(CHANNELS):
+        return IdMapping((channel, found[channel]) for channel in CHANNELS)
+    if len(words) == len(CHANNELS) and all(word.lower() in _PHASES for word in words):  # 0.2's list, by position
+        written = " ".join(f"{channel}:L{_PHASES[word.lower()]}" for channel, word in zip(CHANNELS, words))
         raise ConfigError(
-            f"{where}: phases must give the phase of each of the four channels, L1, L2 or L3, such as "
-            f"'phases = L1 L2 L3 L1', not {text!r}."
+            f"{where}: phases names each channel by its id now: write 'phases = {written}', not {text!r}."
         )
-    return tuple(_PHASES[word.lower()] for word in words)
+    raise ConfigError(
+        f"{where}: phases must give the phase, L1, L2 or L3, of each of the four channels by id, such as "
+        f"'phases = channel1:L1 channel2:L2 channel3:L3 channel4:L1', not {text!r}."
+    )
 
 
-def _channels(where: str, options: configparser.SectionProxy) -> tuple[int, ...]:
+def _channels(where: str, options: configparser.SectionProxy) -> tuple[Channel, ...]:
     text = options.get("channels", "").strip()
     if not text:
         return CHANNELS
-    words = _LIST.split(text)
-    if any(word not in {str(channel) for channel in CHANNELS} for word in words) or len(set(words)) != len(words):
-        raise ConfigError(
-            f"{where}: channels must list channel numbers from 1 to 4, each once, such as 'channels = 1 2', "
-            f"not {text!r}."
-        )
-    return tuple(sorted(int(word) for word in words))
+    words = [word.lower() for word in _LIST.split(text)]
+    if all(word in _IDS for word in words) and len(set(words)) == len(words):
+        return tuple(channel for channel in CHANNELS if channel.value in words)  # in id order
+    numbered = [_NUMBERED.fullmatch(word) for word in words]
+    if all(numbered) and len(set(words)) == len(words):
+        written = " ".join(f"channel{match.group(1)}" for match in numbered if match)
+        raise ConfigError(f"{where}: channels are named, not numbered: write 'channels = {written}', not {text!r}.")
+    raise ConfigError(
+        f"{where}: channels must list channel ids from channel1 to channel4, each once, such as "
+        f"'channels = channel1 channel2', not {text!r}."
+    )
 
 
 def _check_keys(where: str, options: configparser.SectionProxy, allowed: set[str]) -> None:

@@ -16,7 +16,7 @@ from collections.abc import Callable, Hashable
 from functools import partial
 from typing import Any
 
-from ion_lan import RelayInfo, RelayReading
+from ion_lan import Channel, Group, RelayInfo, RelayReading
 
 from .config import Config, HANblueConfig, RelayConfig
 from .paths import Groups, channel_values, grid_values, group_channels, group_values
@@ -34,7 +34,7 @@ class Driver:
         self.reader = Reader(config)
         self._connect = connect
         self._channels: dict[int, list[Service]] = {}  # loads = channels: each relay's loads, in channel order
-        self._groups: dict[int, dict[int, tuple[tuple[int, ...], Service]]] = {}  # loads = groups: by group
+        self._groups: dict[int, dict[Group, tuple[tuple[Channel, ...], Service]]] = {}  # loads = groups: by group
         self._layouts: dict[int, Groups] = {}  # loads = groups: the groups each relay had at the last reading
         self._meters: dict[int, Service] = {}
         self._failed: dict[Hashable, str] = {}  # the last error in making a service, to log it once
@@ -80,7 +80,7 @@ class Driver:
             self._channels[settings.index] = services
         connected = bool(state.reachable)
         for service, channel in zip(services, settings.channels):
-            service.update(channel_values(state.reading, channel, settings.phases[channel - 1]), connected)
+            service.update(channel_values(state.reading, channel, settings.phases[channel]), connected)
 
     def _update_groups(self, settings: RelayConfig, state: Any) -> None:
         if state.info is None:
@@ -93,7 +93,7 @@ class Driver:
             service.update(group_values(state.reading, channels, settings.phases), connected)
 
     def _follow_groups(self, settings: RelayConfig, info: RelayInfo, reading: RelayReading,
-                       services: dict[int, tuple[tuple[int, ...], Service]]) -> None:
+                       services: dict[Group, tuple[tuple[Channel, ...], Service]]) -> None:
         """Make, close and make again the services of the relay's groups, so that they match the reading's groups."""
         label, groups = _label(settings), group_channels(reading)
         before = self._layouts.get(settings.index)
@@ -101,21 +101,21 @@ class Driver:
             if before is not None:
                 _LOGGER.info("%s: the relay groups changed from %s to %s", label, _groups(before), _groups(groups))
             self._layouts[settings.index] = groups
-            for number in {*(before or ()), *groups}:
-                if (before or {}).get(number) != groups.get(number):  # its errors are news again, with its channels
-                    self._failed.pop((settings.index, number), None)
-        for number in sorted(services):
-            channels, service = services[number]
-            if groups.get(number) != channels:
-                del services[number]
-                self._close(f"{label}, group {number} ({channel_list(channels)})", service)
-        for number, channels in groups.items():
-            if number not in services:
-                made = self._make((settings.index, number), f"{label}, group {number} ({channel_list(channels)})",
-                                  partial(group_load, settings, info, number, channels, reading,
+            for group in {*(before or ()), *groups}:
+                if (before or {}).get(group) != groups.get(group):  # its errors are news again, with its channels
+                    self._failed.pop((settings.index, group), None)
+        for group in [group for group in Group if group in services]:
+            channels, service = services[group]
+            if groups.get(group) != channels:
+                del services[group]
+                self._close(f"{label}, {group} ({channel_list(channels)})", service)
+        for group, channels in groups.items():
+            if group not in services:
+                made = self._make((settings.index, group), f"{label}, {group} ({channel_list(channels)})",
+                                  partial(group_load, settings, info, group, channels, reading,
                                           connect=self._connect))
                 if made is not None:
-                    services[number] = (channels, made)
+                    services[group] = (channels, made)
 
     def _update_meter(self, settings: HANblueConfig, state: Any) -> None:
         service = self._meters.get(settings.index)
@@ -159,8 +159,8 @@ def _label(settings: RelayConfig) -> str:
 
 
 def _groups(groups: Groups) -> str:
-    """ "groups 1 (channels 1, 2, 3) and 2 (channel 4)" """
-    parts = [f"{number} ({channel_list(channels)})" for number, channels in groups.items()]
+    """ "group1 (channel1, channel2, channel3) and group4 (channel4)" """
+    parts = [f"{group} ({channel_list(channels)})" for group, channels in groups.items()]
     if len(parts) == 1:
-        return f"group {parts[0]}"
-    return f"groups {', '.join(parts[:-1])} and {parts[-1]}"
+        return parts[0]
+    return f"{', '.join(parts[:-1])} and {parts[-1]}"
