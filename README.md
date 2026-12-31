@@ -57,8 +57,8 @@ Where the HANblue® is the only grid meter, Venus OS uses it for its overview an
 1. On the computer, build the archive. Neither ion-lan nor this driver is on PyPI yet, so both come from their repositories. ion-lan 0.3, which this driver needs, is [ion-lan-python#3](https://github.com/ionelectricity/ion-lan-python/pull/3), which isn't merged yet, so clone its branch; once it is merged, leave out `-b marathon/open-github-issues-lan-drivers-product-names`:
 
    ```bash
-   git clone -b marathon/open-github-issues-lan-drivers-product-names https://github.com/ionelectricity/ion-lan-python
-   git clone https://github.com/ionelectricity/ion-venus-os
+   git clone -b marathon/open-github-issues-lan-drivers-product-names https://github.com/ionelectricity/ion-lan-python.git
+   git clone https://github.com/ionelectricity/ion-venus-os.git
    cd ion-venus-os
    python3.12 -m venv .venv
    .venv/bin/python release.py --ion-lan ../ion-lan-python
@@ -193,7 +193,7 @@ On Debian or Ubuntu, take D-Bus from the distribution:
 
 ```bash
 sudo apt install dbus python3-dbus python3-gi
-git clone -b marathon/open-github-issues-lan-drivers-product-names --recurse-submodules https://github.com/ionelectricity/ion-lan-python ../ion-lan-python
+git clone -b marathon/open-github-issues-lan-drivers-product-names --recurse-submodules https://github.com/ionelectricity/ion-lan-python.git ../ion-lan-python
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -e '.[test]' ../ion-lan-python
 ION_LAN_SIMULATOR=../ion-lan-python/ion-lan-simulator/simulator/ion_sim.py .venv/bin/python -m pytest

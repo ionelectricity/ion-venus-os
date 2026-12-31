@@ -21,7 +21,7 @@ Work notes of the December marathon, unit `open-github-issues/integration-ion-ve
 The 0.2.0 recipe below still works for Python 3.9 with the distribution's packages; only the ion-lan paths change. New here: the D-Bus tests also run on Python 3.12, the GX device's version, with dbus-python and PyGObject built by pip. Amazon Linux 2023 has glib2-devel 2.82.2 (with `girepository-2.0`), dbus-libs 1.12.28 and gcc 11.5.0 installed; dbus-daemon and dbus-devel come from their RPMs, unpacked into a folder as below. Run from this repository's root, with ion-lan-python cloned next to it:
 
 ```sh
-git clone -b marathon/open-github-issues-lan-drivers-product-names --recurse-submodules https://github.com/ionelectricity/ion-lan-python ../ion-lan-python
+git clone -b marathon/open-github-issues-lan-drivers-product-names --recurse-submodules https://github.com/ionelectricity/ion-lan-python.git ../ion-lan-python
 S=/path/to/scratch; ROOT=$S/root   # dbus-daemon, dbus-common, dbus-tools and dbus-devel unpacked into $ROOT, as below
 mkdir -p $ROOT/pc && sed -e "s|^original_prefix=/usr|original_prefix=$ROOT/usr|; s|^exec_prefix=/usr|exec_prefix=$ROOT/usr|" \
   -e "s|^libdir=/usr/lib64|libdir=$ROOT/usr/lib64|; s|^includedir=/usr/include|includedir=$ROOT/usr/include|" \
