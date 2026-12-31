@@ -94,7 +94,7 @@ _PHASES = {"l1": 1, "l2": 2, "l3": 3, "1": 1, "2": 2, "3": 3}
 _LIST = re.compile(r"[\s,]+")  # the separators in a list of phases or channels
 _PAIR = re.compile(r"\s*:\s*")  # between a channel and its phase, as in channel1:L1
 _IDS = {channel.value: channel for channel in CHANNELS}  # "channel1": Channel.CHANNEL1
-_NUMBERED = re.compile(r"(?:channel[\s_-]*)?([1-4])")  # 2, channel_2 or channel 2: a number where an id belongs
+_NUMBERED = re.compile(r"(?:channel[_-]?)?([1-4])")  # 2, channel_2 or channel-2: a number where an id belongs
 
 
 def load_config(path: str) -> Config:
