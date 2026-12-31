@@ -122,7 +122,7 @@ class Driver:
         if service is None:
             if state.info is None or not state.phases:
                 return  # not reached yet, or no meter reading yet
-            service = self._make(f"hanblue {settings.index}", f"HANblue {settings.index} at {settings.address}",
+            service = self._make(f"hanblue {settings.index}", f"HANblue® {settings.index} at {settings.address}",
                                  lambda: grid_service(settings, state.info, state.reading, state.phases,
                                                       connect=self._connect))
             if service is None:

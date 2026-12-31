@@ -92,8 +92,10 @@ def test_the_settings_name_channels_by_id() -> None:
         RelayConfig(index=1, address="a", position=1, channels=(2,))
     with pytest.raises(ChannelError):
         RelayConfig(index=1, address="a", position=1, phases={1: 1, 2: 1, 3: 1, 4: 1})
-    with pytest.raises(ValueError, match="each of the four channels"):
+    with pytest.raises(ValueError, match="it lacks channel2, channel3, channel4"):
         RelayConfig(index=1, address="a", position=1, phases={"channel1": 1})
+    with pytest.raises(TypeError, match="phases must be a mapping keyed by channel id"):
+        RelayConfig(index=1, address="a", position=1, phases=(1, 2, 3, 1))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -114,6 +116,12 @@ def test_the_settings_name_channels_by_id() -> None:
         (f"{RELAY}phases = channel1=L1 channel2=L2 channel3=L3 channel4=L1\n", "such as 'phases = channel1:L1"),
         (f"{RELAY}channels = 1 2\n", "channels are named, not numbered: write 'channels = channel1 channel2', not '1"),
         (f"{RELAY}channels = channel_3\n", "channels are named, not numbered: write 'channels = channel3'"),
+        (f"{RELAY}channels = channel2 1\n", "channels are named, not numbered: write 'channels = channel2 channel1'"),
+        (f"{RELAY}channels = 2 channel2\n", "channels must list channel ids from channel1 to channel4, each"),
+        (f"{RELAY}channels = channel_1 channel-1\n", "channels must list channel ids from channel1 to channel4, each"),
+        (f"{RELAY}phases = 1:L1 2:L2 channel3:L3 channel_4:L1\n",
+         "channels are named, not numbered: write 'phases = channel1:L1 channel2:L2 channel3:L3 channel4:L1', not"),
+        (f"{RELAY}phases = 1:L1 1:L2 channel3:L3 channel4:L1\n", "of each of the four channels by id"),
         (f"{RELAY}channels = 1 5\n", "channels must list channel ids from channel1 to channel4, each once"),
         (f"{RELAY}channels = 2 2\n", "channels must list channel ids from channel1 to channel4, each once"),
         (f"{RELAY}channels = channel1 Channel1\n", "channels must list channel ids from channel1 to channel4, each"),

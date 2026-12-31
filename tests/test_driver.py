@@ -96,6 +96,13 @@ def test_the_loads_follow_the_relay_groups(
               == "Workshop, group1: channel1, channel2, channel3, channel4")
         only = items(reader, GROUP.format(1))
         assert phases_present(only) == ["L1", "L2", "L3"] and only["/DeviceInstance"][0] == 50
+
+        grouped_relay.control({"groups": [1, 1, 3, 3]})  # group1 and group3, with no group2 between them
+        until(driver, lambda: loads(reader) == [GROUP.format(1), GROUP.format(3)]
+              and items(reader, GROUP.format(1))["/CustomName"][0] == "Workshop, group1: channel1, channel2")
+        third = items(reader, GROUP.format(3))
+        assert third["/CustomName"][0] == "Workshop, group3: channel3, channel4" and "/PhaseSetting" not in third
+        assert phases_present(third) == ["L1", "L3"] and third["/DeviceInstance"][0] == 52  # group3's, from before
         for _ in range(10):  # more readings of the same groups change nothing
             driver.tick()
             time.sleep(0.1)
@@ -104,8 +111,10 @@ def test_the_loads_follow_the_relay_groups(
         "group2 (channel4) to group1 (channel1), group2 (channel2, channel3) and group3 (channel4)",
         "Relay 1 at 127.0.0.1: the relay groups changed from group1 (channel1), group2 (channel2, channel3) and "
         "group3 (channel4) to group1 (channel1, channel2, channel3, channel4)",
+        "Relay 1 at 127.0.0.1: the relay groups changed from group1 (channel1, channel2, channel3, channel4) to "
+        "group1 (channel1, channel2) and group3 (channel3, channel4)",
     ]
-    assert len(messages(caplog, "published as")) == 6  # group1 three times, group2 twice, group3 once
+    assert len(messages(caplog, "published as")) == 8  # group1 four times, group2 twice, group3 twice
     assert messages(caplog, f"took {GROUP.format(3)} off D-Bus") == [
         f"Relay 1 at 127.0.0.1, group3 (channel4): took {GROUP.format(3)} off D-Bus"
     ]

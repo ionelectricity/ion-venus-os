@@ -61,9 +61,13 @@ class RelayConfig:
     loads: str = "channels"  # "channels": an AC load for each channel; "groups": one for each relay group
 
     def __post_init__(self) -> None:  # ids as given, as strings or members; a number raises ChannelError
+        if not isinstance(self.phases, Mapping):
+            raise TypeError(f"phases must be a mapping keyed by channel id, such as {{'channel1': 1, ...}}, not a "
+                            f"{type(self.phases).__name__}")
         phases = IdMapping((Channel(channel), phase) for channel, phase in self.phases.items())
-        if set(phases) != set(CHANNELS):
-            raise ValueError(f"phases must give the phase of each of the four channels, not of {', '.join(phases)}")
+        missing = [channel for channel in CHANNELS if channel not in phases]
+        if missing:
+            raise ValueError(f"phases must give the phase of each of the four channels; it lacks {', '.join(missing)}")
         object.__setattr__(self, "phases", phases)
         object.__setattr__(self, "channels", tuple(Channel(channel) for channel in self.channels))
 
@@ -198,10 +202,14 @@ def _phases(where: str, options: configparser.SectionProxy) -> IdMapping[Channel
         return IdMapping((channel, 1) for channel in CHANNELS)
     words = _LIST.split(_PAIR.sub(":", text))
     pairs = [word.lower().partition(":") for word in words]
-    found = {_IDS[channel]: _PHASES[phase] for channel, colon, phase in pairs
-             if colon and channel in _IDS and phase in _PHASES}
-    if len(found) == len(words) == len(CHANNELS):
-        return IdMapping((channel, found[channel]) for channel in CHANNELS)
+    found = [(*_channel_id(channel), _PHASES.get(phase)) for channel, colon, phase in pairs if colon]
+    channels = [channel for channel, _, phase in found if channel is not None and phase is not None]
+    if len(channels) == len(set(channels)) == len(words) == len(CHANNELS):
+        phases = {channel: phase for channel, _, phase in found}
+        if not any(numbered for _, numbered, _ in found):
+            return IdMapping((channel, phases[channel]) for channel in CHANNELS)
+        written = " ".join(f"{channel}:L{phases[channel]}" for channel in CHANNELS)
+        raise ConfigError(f"{where}: channels are named, not numbered: write 'phases = {written}', not {text!r}.")
     if len(words) == len(CHANNELS) and all(word.lower() in _PHASES for word in words):  # 0.2's list, by position
         written = " ".join(f"{channel}:L{_PHASES[word.lower()]}" for channel, word in zip(CHANNELS, words))
         raise ConfigError(
@@ -217,17 +225,27 @@ def _channels(where: str, options: configparser.SectionProxy) -> tuple[Channel, 
     text = options.get("channels", "").strip()
     if not text:
         return CHANNELS
-    words = [word.lower() for word in _LIST.split(text)]
-    if all(word in _IDS for word in words) and len(set(words)) == len(words):
-        return tuple(channel for channel in CHANNELS if channel.value in words)  # in id order
-    numbered = [_NUMBERED.fullmatch(word) for word in words]
-    if all(numbered) and len(set(words)) == len(words):
-        written = " ".join(f"channel{match.group(1)}" for match in numbered if match)
+    found = [_channel_id(word) for word in _LIST.split(text)]
+    channels = [channel for channel, _ in found if channel is not None]
+    if len(channels) == len(set(channels)) == len(found):
+        if not any(numbered for _, numbered in found):
+            return tuple(channel for channel in CHANNELS if channel in channels)  # in id order
+        written = " ".join(channels)
         raise ConfigError(f"{where}: channels are named, not numbered: write 'channels = {written}', not {text!r}.")
     raise ConfigError(
         f"{where}: channels must list channel ids from channel1 to channel4, each once, such as "
         f"'channels = channel1 channel2', not {text!r}."
     )
+
+
+def _channel_id(word: str) -> tuple[Channel | None, bool]:
+    """The channel that `word` names, and whether it named it by number (2, channel_2) rather than by id (channel2);
+    None for a word that names no channel."""
+    word = word.lower()
+    if word in _IDS:
+        return _IDS[word], False
+    match = _NUMBERED.fullmatch(word)
+    return (_IDS[f"channel{match.group(1)}"], True) if match else (None, False)
 
 
 def _check_keys(where: str, options: configparser.SectionProxy, allowed: set[str]) -> None:

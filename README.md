@@ -89,7 +89,7 @@ Where the HANblue® is the only grid meter, Venus OS uses it for its overview an
 
    The script checks the configuration and makes it readable only by root, since it can hold the relays' passcodes. It then links the driver into `/service`, where Venus OS's daemontools starts it within a few seconds and restarts it if it stops. It also adds a line to `/data/rc.local` that links it again at every boot, since Venus OS rebuilds `/service` then. Running it again changes nothing.
 
-To update the driver, unpack a newer archive in `/data` the same way: it keeps your `config.ini`. Then restart the driver with `svc -t /service/ion-venus-os`. Restart it the same way after you change the configuration.
+To update the driver, unpack a newer archive in `/data` the same way: it keeps your `config.ini`. Then restart the driver with `svc -t /service/ion-venus-os`. A configuration written for 0.2.0 needs the changes in [From 0.2.0](#from-020) first: until then, the driver logs the line to write and tries again every minute. Restart it the same way after you change the configuration.
 
 ## Configure
 
@@ -175,7 +175,7 @@ Version 0.3.0 runs on ion-lan 0.3, which names channels and relay groups by id. 
 | "iON Smart Relay N" without a `name`; product "iON Smart Relay" | "iON Circuits N"; product "iON 4-Circuit Smart Relay" |
 | product "iON HANblue" | product "HANblue®" |
 
-Since the services' names changed, Venus OS gives the relays' loads new device instances. The HANblue®'s grid meter keeps its service and its instance.
+Venus OS's settings keep each load's device instance under a key that changed too (`ion_relay_<serial>_channel2` instead of `ion_relay_<serial>_2`, `ion_relay_<serial>_group1` instead of `ion_relay_<serial>_group_1`), so the relays' loads get new device instances, after the ones 0.2.0's keys still hold. The HANblue®'s grid meter keeps its service and its instance.
 
 ## Uninstall
 
@@ -210,7 +210,7 @@ DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib ION_LAN_SIMULATOR=../ion-lan-python
 
 A test that lacks what it needs is skipped and says why. Without `ION_LAN_SIMULATOR`, only the tests that need no device run. The install tests give `release.py` the ion-lan that the tests run with, so they run only when pip installed ion-lan from a folder, as above. Where D-Bus can't be installed, [docs/NOTES.md](docs/NOTES.md) shows how the tests ran with the distribution's packages unpacked into a folder.
 
-Version 0.3.0's 96 tests pass, none skipped, on Amazon Linux 2023 with dbus-daemon 1.12.28 and GLib 2.82.2: on Python 3.12.13, the GX device's Python, with dbus-python 1.5.1 and PyGObject 3.58.2, and on Python 3.9.25 with dbus-python 1.2.18 and PyGObject 3.48.2. Version 0.1.0's passed on macOS; 0.2.0's and 0.3.0's haven't run there. The driver hasn't been tried on a GX device or with a real relay or HANblue® yet.
+Version 0.3.0's 101 tests pass, none skipped, on Amazon Linux 2023 with dbus-daemon 1.12.28 and GLib 2.82.2: on Python 3.12.13 (the GX device has Python 3.12) with dbus-python 1.5.1 and PyGObject 3.58.2, and on Python 3.9.25 with dbus-python 1.2.18 and PyGObject 3.48.2. Version 0.1.0's passed on macOS; 0.2.0's and 0.3.0's haven't run there. The driver hasn't been tried on a GX device or with a real relay or HANblue® yet.
 
 ## Licence
 
