@@ -2,33 +2,48 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
 import tarfile
+import urllib.parse
+import urllib.request
+from importlib import metadata
 from pathlib import Path
 
 import pytest
 
 from ion_venus_os import __version__
 
-from .conftest import SIMULATOR
-
 REPOSITORY = Path(__file__).resolve().parent.parent
+
+
+def installed_from() -> str | None:
+    """The folder pip installed ion-lan from, such as a clone of ion-lan-python, as its direct_url.json records it
+    (PEP 610); None when it came from anywhere else."""
+    try:
+        found = json.loads(metadata.distribution("ion-lan").read_text("direct_url.json") or "{}")
+    except metadata.PackageNotFoundError:  # importable, from PYTHONPATH say, but not installed
+        return None
+    url = urllib.parse.urlparse(found.get("url", ""))
+    if url.scheme != "file" or "dir_info" not in found:
+        return None
+    return urllib.request.url2pathname(url.path)
 
 
 @pytest.fixture(scope="module")
 def bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """release.py's folder, with ion-lan from the repository the simulator comes from."""
-    if not SIMULATOR:
-        pytest.skip("ION_LAN_SIMULATOR names no simulator script, so the ion-lan repository isn't known")
+    """release.py's folder, with the ion-lan the tests run with, from the folder pip installed it from."""
+    ion_lan = installed_from()
+    if ion_lan is None:
+        pytest.skip("ion-lan wasn't installed from a folder, such as a clone of ion-lan-python, for release.py")
     if subprocess.run([sys.executable, "-m", "pip", "--version"], capture_output=True).returncode != 0:
         pytest.skip("pip isn't installed for this Python")
-    ion_lan = Path(SIMULATOR).resolve().parent.parent / "python"
     out = tmp_path_factory.mktemp("release")
-    built = subprocess.run([sys.executable, str(REPOSITORY / "release.py"), "--ion-lan", str(ion_lan), "--out",
+    built = subprocess.run([sys.executable, str(REPOSITORY / "release.py"), "--ion-lan", ion_lan, "--out",
                             str(out)], capture_output=True, text=True, timeout=300)
     assert built.returncode == 0, built.stdout + built.stderr
     return out / "ion-venus-os"
@@ -46,7 +61,8 @@ def test_the_bundle_holds_what_the_device_needs(bundle: Path) -> None:
         names = archive.getnames()
     assert "ion-venus-os/service/run" in names and all(name.startswith("ion-venus-os") for name in names)
     built = (bundle / "BUILD").read_text(encoding="utf-8").splitlines()
-    assert built[0].startswith(f"ion-venus-os {__version__}, built with Python ") and "ion_lan-0.2.0" in built
+    assert built[0].startswith(f"ion-venus-os {__version__}, built with Python ")
+    assert f"ion_lan-{metadata.version('ion-lan')}" in built and metadata.version("ion-lan").startswith("0.3.")
 
 
 def test_it_needs_nothing_but_python(bundle: Path) -> None:

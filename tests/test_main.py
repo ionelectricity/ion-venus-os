@@ -22,8 +22,9 @@ from .test_services import items
 
 ROOT = Path(__file__).resolve().parent.parent
 GRID = "com.victronenergy.grid.ion_hanblue_1"
-CHANNEL_1, CHANNEL_2 = "com.victronenergy.acload.ion_relay_1_1", "com.victronenergy.acload.ion_relay_1_2"
-GROUP = "com.victronenergy.acload.ion_relay_2_group_{}"
+CHANNEL_1 = "com.victronenergy.acload.ion_relay_1_channel1"
+CHANNEL_2 = "com.victronenergy.acload.ion_relay_1_channel2"
+GROUP = "com.victronenergy.acload.ion_relay_2_group{}"
 
 
 def wait_for_value(reader: Any, name: str, path: str, driver: subprocess.Popen[bytes], log: Path,
@@ -92,7 +93,7 @@ def test_the_driver_publishes_the_devices(
         port = {relay.port}
         https = off
         position = input
-        channels = 1 2
+        channels = channel1 channel2
 
         [relay 2]
         name = Heat pump
@@ -100,7 +101,7 @@ def test_the_driver_publishes_the_devices(
         port = {grouped_relay.port}
         https = off
         position = output
-        phases = L1 L2 L3 L1
+        phases = channel1:L1 channel2:L2 channel3:L3 channel4:L1
         loads = groups
 
         [hanblue 1]
@@ -121,12 +122,13 @@ def test_the_driver_publishes_the_devices(
         wait_for_value(reader, GROUP.format(2), "/Ac/L1/Voltage", driver, log)
         assert (grid["/Connected"][0], grid["/CustomName"][0], grid["/DeviceInstance"][0]) == (1, "Main meter", 50)
         assert grid["/Ac/Energy/Forward"][0] > 4000  # kWh
-        assert (load["/Connected"][0], load["/CustomName"][0]) == (1, "Workshop, channel 2")
-        assert load["/Ac/L1/Power"][0] < 0  # the simulated inverter on channel 2 exports
-        assert (group["/Connected"][0], group["/CustomName"][0]) == (1, "Heat pump, group 1: channels 1, 2, 3")
+        assert (load["/Connected"][0], load["/CustomName"][0]) == (1, "Workshop, channel2")
+        assert load["/Ac/L1/Power"][0] < 0  # the simulated inverter on channel2 exports
+        assert group["/Connected"][0] == 1
+        assert group["/CustomName"][0] == "Heat pump, group1: channel1, channel2, channel3"
         assert all(f"/Ac/L{n}/Power" in group for n in (1, 2, 3)) and "/PhaseSetting" not in group  # three-phase
         names = [str(name) for name in reader.list_names()]
-        assert CHANNEL_1 in names and "com.victronenergy.acload.ion_relay_1_3" not in names  # 3 isn't published
+        assert CHANNEL_1 in names and "com.victronenergy.acload.ion_relay_1_channel3" not in names  # not published
 
         monitor = read_like_systemcalc(reader, bus_address, monkeypatch)
         assert monitor.get_service_list("com.victronenergy.grid") == {GRID: 50}
@@ -134,25 +136,25 @@ def test_the_driver_publishes_the_devices(
         assert set(loads) == {CHANNEL_1, CHANNEL_2, GROUP.format(1), GROUP.format(2)}
         assert sorted(loads.values()) == [50, 51, 52, 53]  # in whichever order the relays answered first
         assert monitor.get_value(GRID, "/Connected") == 1 and monitor.get_value(GRID, "/Ac/Power") is not None
-        assert monitor.get_value(CHANNEL_2, "/CustomName") == "Workshop, channel 2"
+        assert monitor.get_value(CHANNEL_2, "/CustomName") == "Workshop, channel2"
         assert monitor.get_value(CHANNEL_2, "/Ac/Power") < 0
-        assert monitor.get_value(GROUP.format(2), "/CustomName") == "Heat pump, group 2: channel 4"
+        assert monitor.get_value(GROUP.format(2), "/CustomName") == "Heat pump, group2: channel4"
 
         grouped_relay.control({"groups": [1, 2, 2, 3]})  # an installer regroups the channels
         run_until(lambda: GROUP.format(3) in monitor.get_service_list("com.victronenergy.acload")
-                  and monitor.get_value(GROUP.format(1), "/CustomName") == "Heat pump, group 1: channel 1"
-                  and monitor.get_value(GROUP.format(2), "/CustomName") == "Heat pump, group 2: channels 2, 3",
+                  and monitor.get_value(GROUP.format(1), "/CustomName") == "Heat pump, group1: channel1"
+                  and monitor.get_value(GROUP.format(2), "/CustomName") == "Heat pump, group2: channel2, channel3",
                   "the regrouped loads", log)
         regrouped = monitor.get_service_list("com.victronenergy.acload")
         assert {name: regrouped[name] for name in loads} == loads  # every service kept its device instance
         assert regrouped[GROUP.format(3)] == 54
-        assert monitor.get_value(GROUP.format(3), "/CustomName") == "Heat pump, group 3: channel 4"
+        assert monitor.get_value(GROUP.format(3), "/CustomName") == "Heat pump, group3: channel4"
     finally:
         driver.send_signal(signal.SIGTERM)
         code = driver.wait(15)
     said = log.read_text()
     assert code == 0, said
-    assert "started for 2 relays and 1 HANblue" in said and said.rstrip().endswith("Stopped"), said
+    assert "started for 2 relays and 1 HANblue®" in said and said.rstrip().endswith("Stopped"), said
     assert said.count("the relay groups changed") == 1, said
     assert GRID not in [str(name) for name in reader.list_names()]
 
@@ -166,7 +168,7 @@ def test_the_driver_waits_for_a_name_another_program_has(
 
     config = tmp_path / "config.ini"
     config.write_text(f"[relay 1]\naddress = 127.0.0.1\nport = {relay.port}\nhttps = off\nposition = input\n"
-                      "channels = 1\n", encoding="utf-8")
+                      "channels = channel1\n", encoding="utf-8")
     log = tmp_path / "driver.log"
     path = os.pathsep.join([str(ROOT / "src"), str(ROOT / "ext" / "velib_python")])
     environment = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": bus_address, "PYTHONPATH": path}

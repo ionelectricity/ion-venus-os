@@ -1,13 +1,13 @@
-"""Fixtures: a private D-Bus bus, and the simulated devices from the ion-lan repository.
+"""Fixtures: a private D-Bus bus, and the simulated devices from ion-lan-simulator.
 
 The bus is a dbus-daemon with a configuration of its own, so tests never touch the computer's own buses. Tests that
 need D-Bus are skipped where dbus-daemon, dbus-python or PyGObject is missing. On macOS with Homebrew's GLib, PyGObject
 finds GLib's libraries only when the tests run with DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib.
 
-Tests that need a simulated device run only when ION_LAN_SIMULATOR names simulator/ion_sim.py in the ion-lan
-repository:
+Tests that need a simulated device run only when ION_LAN_SIMULATOR names simulator/ion_sim.py of ion-lan-simulator,
+which a clone of ion-lan-python made with --recurse-submodules has:
 
-    ION_LAN_SIMULATOR=../ion-lan/simulator/ion_sim.py python -m pytest
+    ION_LAN_SIMULATOR=../ion-lan-python/ion-lan-simulator/simulator/ion_sim.py python -m pytest
 """
 
 from __future__ import annotations
@@ -142,7 +142,8 @@ def relay() -> Iterator[Simulator]:
 
 @pytest.fixture
 def grouped_relay() -> Iterator[Simulator]:
-    """A simulated relay with channels 1 to 3 in relay group 1 and channel 4 in group 2."""
+    """A simulated relay with channel1 to channel3 in group1 and channel4 in group2 (the simulator's --groups takes
+    the group number of each channel, as the relay's own interface numbers them)."""
     yield from _simulator("relay", "--groups", "1,1,1,2", "--refresh", "0.2")
 
 

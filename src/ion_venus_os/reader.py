@@ -96,10 +96,10 @@ class Reader:
                     hanblue = AsyncHANblue(hanblue_settings.address, port=hanblue_settings.port)
                 except (IonLanError, ValueError, TypeError) as exc:
                     self._meters[hanblue_settings.index] = MeterState(reachable=False)
-                    self._report(_label("HANblue", hanblue_settings), exc)
+                    self._report(_label("HANblue®", hanblue_settings), exc)
                     continue
                 clients.append(hanblue)
-                label = _label("HANblue", hanblue_settings)
+                label = _label("HANblue®", hanblue_settings)
                 tasks.append(self._spawn(label, self._follow_meter(hanblue_settings, hanblue)))
             self._publish()
             await self._stopping.wait()
@@ -142,11 +142,11 @@ class Reader:
             await asyncio.sleep(self.config.relay_interval)
 
     async def _follow_meter(self, settings: HANblueConfig, hanblue: AsyncHANblue) -> None:
-        label, refresh_info = _label("HANblue", settings), True
+        label, refresh_info = _label("HANblue®", settings), True
         while True:
             state = self._meters[settings.index]
             try:
-                if refresh_info:  # who the HANblue is: its device ID names its service
+                if refresh_info:  # who the HANblue® is: its device ID names its service
                     state = replace(state, info=await hanblue.info())
                     refresh_info = False
                 reading = await hanblue.read()

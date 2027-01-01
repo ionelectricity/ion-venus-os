@@ -61,11 +61,13 @@ def test_relays_and_a_hanblue(relay: Simulator, grouped_relay: Simulator, hanblu
         single, grouped, meter = snapshot.relays[1], snapshot.relays[2], snapshot.meters[1]
         assert single.info is not None and single.reading is not None
         assert (single.info.serial_number, single.info.firmware_version) == ("SIM00001", "2.3.0")
-        assert 220 < single.reading.channels[0].voltage < 240
-        assert single.reading.channels[1].active_power < 0  # the simulated inverter on channel 2 exports
-        assert [channel.group for channel in single.reading.channels] == [1, 2, 3, 4]  # a group each
+        assert 220 < single.reading.channels["channel1"].voltage < 240
+        assert single.reading.channels["channel2"].active_power < 0  # the simulated inverter on channel2 exports
+        assert [c.group for c in single.reading.channels.values()] == ["group1", "group2", "group3", "group4"]
         assert grouped.reading is not None
-        assert [(group.group, group.channels) for group in grouped.reading.groups] == [(1, (1, 2, 3)), (2, (4,))]
+        assert {group: found.channels for group, found in grouped.reading.groups.items()} == {
+            "group1": ("channel1", "channel2", "channel3"), "group2": ("channel4",)
+        }
         assert meter.info is not None and meter.info.device_id == "sim-hanblue-0001"
         assert meter.reading is not None and meter.reading.energy_imported > 4_000_000  # Wh
         assert meter.phases == (1, 2, 3)

@@ -12,13 +12,13 @@ so a function always returns the same paths for the same arguments, whatever the
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
-from ion_lan import ChannelReading, MeterReading, RelayReading
+from ion_lan import Channel, ChannelReading, Group, MeterReading, RelayReading
 
 Values = dict[str, Optional[float]]
-Groups = dict[int, tuple[int, ...]]  # the channels of each relay group, by group number
+Groups = dict[Group, tuple[Channel, ...]]  # the channels of each relay group, by group id
 
 
 def grid_values(reading: MeterReading | None, phases: Sequence[int]) -> Values:
@@ -39,8 +39,9 @@ def grid_values(reading: MeterReading | None, phases: Sequence[int]) -> Values:
     return values
 
 
-def channel_values(reading: RelayReading | None, channel: int, phase: int) -> Values:
-    """One channel of a relay, as Venus OS reads an AC load on `phase`, with the power factor the relay measures."""
+def channel_values(reading: RelayReading | None, channel: Channel, phase: int) -> Values:
+    """One channel of a relay, as Venus OS reads an AC load on `phase` (1 to 3), with the power factor the relay
+    measures."""
     found = _channel(reading, channel)
     power_factor = _get(found, "power_factor")
     values = _totals(
@@ -55,27 +56,29 @@ def channel_values(reading: RelayReading | None, channel: int, phase: int) -> Va
 
 
 def group_channels(reading: RelayReading) -> Groups:
-    """The relay groups that exist, each with its channels in order, such as {1: (1, 2, 3), 2: (4,)}.
+    """The relay groups that exist, in id order, each with its channels in id order, such as
+    {"group1": ("channel1", "channel2", "channel3"), "group4": ("channel4",)}.
 
     They come from each channel's group, which is the relay's group map and covers all four channels. While an
     installer regroups the channels, reading.groups can leave a group out of one reading (ion-lan's data model says
     so), and the group's load would then vanish for that reading."""
-    found: dict[int, list[int]] = {}
-    for channel in reading.channels:
-        found.setdefault(channel.group, []).append(channel.channel)
-    return {group: tuple(sorted(found[group])) for group in sorted(found)}
+    found: dict[Group, list[Channel]] = {}
+    for channel in Channel:
+        if channel in reading.channels:
+            found.setdefault(reading.channels[channel].group, []).append(channel)
+    return {group: tuple(found[group]) for group in Group if group in found}
 
 
-def group_values(reading: RelayReading | None, channels: Sequence[int], phases: Sequence[int]) -> Values:
+def group_values(reading: RelayReading | None, channels: Sequence[Channel], phases: Mapping[Channel, int]) -> Values:
     """A relay group, as Venus OS reads an AC load: `channels` are the group's channels and `phases` the phase of
-    each of the relay's four channels, 1 to 3.
+    each of the relay's four channels, 1 to 3, by channel id.
 
     Each phase that the group's channels are on gets the sum of their power, current and energy, the voltage of the
     first of them (channels on one phase measure the same voltage), and their active power over their apparent power
     as its power factor. The group's power, power factor and energy are those of all its channels, and its frequency
     is its first channel's."""
     live = None if reading is None or reading.stale else reading
-    found = [_channel(live, number) for number in channels]
+    found = [_channel(live, channel) for channel in channels]
     power = _sum(found, "active_power")
     values = _totals(
         power=power,
@@ -84,8 +87,8 @@ def group_values(reading: RelayReading | None, channels: Sequence[int], phases: 
         imported=_sum(found, "energy_imported"),
         exported=_sum(found, "energy_exported"),
     )
-    for phase in sorted({phases[number - 1] for number in channels}):
-        on_phase = [channel for number, channel in zip(channels, found) if phases[number - 1] == phase]
+    for phase in sorted({phases[channel] for channel in channels}):
+        on_phase = [measured for channel, measured in zip(channels, found) if phases[channel] == phase]
         active = _sum(on_phase, "active_power")
         values.update(_line(phase, on_phase, _ratio(active, _sum(on_phase, "apparent_power"))))
     return values
@@ -160,8 +163,8 @@ def _line(number: int, channels: Sequence[ChannelReading | None], power_factor: 
     }
 
 
-def _channel(reading: RelayReading | None, number: int) -> ChannelReading | None:
+def _channel(reading: RelayReading | None, channel: Channel) -> ChannelReading | None:
     """A channel's reading, or None while the relay has no reading or its measurements are stale (over 30 s old)."""
     if reading is None or reading.stale:
         return None
-    return next((channel for channel in reading.channels if channel.channel == number), None)
+    return reading.channels.get(channel)

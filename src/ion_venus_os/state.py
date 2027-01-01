@@ -13,7 +13,7 @@ from ion_lan import HANblueInfo, MeterReading, RelayInfo, RelayReading
 
 @dataclass(frozen=True)
 class RelayState:
-    """An iON Smart Relay. `info` stays once the driver has reached the relay. `reading` is None while the relay
+    """An iON Circuits relay. `info` stays once the driver has reached the relay. `reading` is None while the relay
     doesn't answer, so that Venus OS never shows an old reading as a new one. `reachable` is None until the first
     attempt to read the relay ends."""
 
@@ -24,7 +24,7 @@ class RelayState:
 
 @dataclass(frozen=True)
 class MeterState:
-    """A HANblue and the meter it reads. `phases` are the phases the meter has reported so far, kept while it
+    """A HANblue® and the meter it reads. `phases` are the phases the meter has reported so far, kept while it
     doesn't answer, so that its service keeps the same paths."""
 
     reachable: bool | None = None
